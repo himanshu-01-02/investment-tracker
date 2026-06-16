@@ -1,0 +1,91 @@
+# Production stack.
+#
+# Differences from docker-compose.yml:
+#   * No source-code bind mounts (the images are immutable artifacts).
+#   * Frontend is built and served as the Next.js standalone server.
+#   * No host port exposure for db/backend/frontend — all traffic goes through
+#     a Caddy reverse proxy that terminates TLS automatically (Let's Encrypt).
+#   * Backend respects the `SCHEDULER_ENABLED` env to run the price/FX cron.
+#
+# Required .env additions for production (in addition to the dev REQUIRED set):
+#   PUBLIC_DOMAIN=invest.example.com   # the public hostname Caddy serves
+#   ACME_EMAIL=you@example.com         # used by Let's Encrypt for cert renewals
+#
+# One-command deploy:
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Optional Cloudflare Tunnel: see docker-compose.cloudflared.yml for an
+# overlay you can stack on top with `-f docker-compose.prod.yml -f docker-compose.cloudflared.yml`.
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "${POSTGRES_USER:?POSTGRES_USER must be set in .env}" -d "${POSTGRES_DB:?POSTGRES_DB must be set in .env}"
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      SCHEDULER_ENABLED: "true"
+      LOG_LEVEL: INFO
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      target: prod
+    restart: unless-stopped
+    depends_on:
+      - backend
+    env_file:
+      - .env
+    environment:
+      # The browser hits the public domain; Caddy reverse-proxies /api/* to backend.
+      NEXT_PUBLIC_API_BASE_URL: https://${PUBLIC_DOMAIN:?PUBLIC_DOMAIN must be set}
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - frontend
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?PUBLIC_DOMAIN must be set}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL must be set}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  db_data:
+  caddy_data:
+  caddy_config:

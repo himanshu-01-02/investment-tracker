@@ -1,0 +1,24 @@
+# Optional overlay: route public traffic via Cloudflare Tunnel instead of
+# (or in addition to) opening ports 80/443 on the host.
+#
+# Prereqs:
+#   1. `cloudflared tunnel login` and create a tunnel.
+#   2. Set CF_TUNNEL_TOKEN in your .env.
+#   3. Map your hostname → http://caddy:80 in the Cloudflare dashboard or
+#      with a Tunnel config file.
+#
+# Usage:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.cloudflared.yml up -d --build
+#
+# When using Cloudflare Tunnel exclusively, you can drop the host port
+# bindings on the caddy service in docker-compose.prod.yml.
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    depends_on:
+      - caddy
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:?CF_TUNNEL_TOKEN must be set}

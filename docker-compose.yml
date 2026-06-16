@@ -1,0 +1,65 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    # Postgres image reads POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB
+    # straight from the environment, so loading .env is enough.
+    env_file:
+      - .env
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      # ${VAR:?msg} makes compose abort if a required var is unset or empty —
+      # we never silently fall back to a default for a credential.
+      test:
+        - CMD-SHELL
+        - pg_isready -U "${POSTGRES_USER:?POSTGRES_USER must be set in .env}" -d "${POSTGRES_DB:?POSTGRES_DB must be set in .env}"
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    # POSTGRES_HOST inside the compose network is always the db service name —
+    # override .env so the user never has to think about it.
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/v1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      target: dev
+    restart: unless-stopped
+    depends_on:
+      - backend
+    env_file:
+      - .env
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+
+volumes:
+  db_data:

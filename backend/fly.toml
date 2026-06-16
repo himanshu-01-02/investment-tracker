@@ -1,0 +1,61 @@
+# fly.toml — Fly.io deployment config for the FastAPI backend.
+#
+# Free-tier sizing:
+#   - 1 × shared-cpu-1x / 256 MB machine in Mumbai (bom).
+#   - Always-on (min_machines_running = 1) so cron jobs (scheduler) keep
+#     ticking; set this to 0 if you want machines to auto-stop and save more
+#     of the free allowance.
+#
+# Setup (first time):
+#   cd backend
+#   fly auth login
+#   fly launch --no-deploy --copy-config        # imports this file
+#   fly secrets set \
+#     JWT_SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))") \
+#     POSTGRES_USER=neondb_owner \
+#     POSTGRES_PASSWORD='your-neon-password' \
+#     POSTGRES_DB=neondb \
+#     POSTGRES_HOST=ep-xxx.region.aws.neon.tech \
+#     POSTGRES_PORT=5432 \
+#     POSTGRES_SSLMODE=require \
+#     BACKEND_CORS_ORIGINS='["https://your-frontend.vercel.app"]' \
+#     ALLOW_REGISTRATION=false
+#   fly deploy
+
+app = "investment-tracker-api"
+primary_region = "bom"   # Mumbai — change if you prefer another Fly region.
+
+[build]
+  dockerfile = "Dockerfile.prod"
+
+[env]
+  # Non-secret env vars. Secrets (JWT_SECRET, POSTGRES_PASSWORD) go via
+  # `fly secrets set` — they're injected as env vars at runtime.
+  PORT = "8080"
+  LOG_LEVEL = "INFO"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"     # keep machine warm so scheduler runs
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 100
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/api/v1/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+  cpu_kind = "shared"
+  cpus = 1
