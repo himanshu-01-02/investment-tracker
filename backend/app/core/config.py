@@ -42,10 +42,35 @@ class Settings(BaseSettings):
     # ----- Auth (JWT secret required, others have safe non-secret defaults) -----
     jwt_secret: str = Field(min_length=32)
     jwt_algorithm: str = "HS256"
-    jwt_access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
+    # Short-lived access token; clients silently refresh via the refresh cookie.
+    jwt_access_token_expire_minutes: int = 15
+    # Long-lived refresh token (rotated on every use, revocable server-side).
+    refresh_token_expire_days: int = 30
     # Set to false on a shared / public instance to prevent open sign-ups.
     # The first registration is always allowed (used to bootstrap the admin).
     allow_registration: bool = True
+
+    # ----- Refresh-token cookie attributes -----
+    # Cookie name for the httpOnly refresh token.
+    auth_cookie_name: str = "investtracker_refresh"
+    # Set true in production (HTTPS). Required when samesite="none".
+    auth_cookie_secure: bool = False
+    # "lax" for same-site local dev; "none" for cross-site prod (Vercel <-> Fly).
+    auth_cookie_samesite: str = "lax"
+    # Optional explicit cookie domain (leave empty to scope to the API host).
+    auth_cookie_domain: str | None = None
+
+    # ----- Brute-force login lockout -----
+    login_max_failed_attempts: int = 5
+    login_lockout_minutes: int = 15
+
+    # ----- Rate limiting (slowapi) -----
+    rate_limit_enabled: bool = True
+    # Applied to sensitive auth endpoints; format "<count>/<period>".
+    auth_rate_limit: str = "10/minute"
+
+    # ----- Google SSO (empty = Google sign-in disabled) -----
+    google_client_id: str = ""
 
     # ----- First-run admin (optional; bootstrap runs only when BOTH are set) -----
     first_admin_email: str | None = None
@@ -100,6 +125,14 @@ class Settings(BaseSettings):
         if value is not None and len(value) < 8:
             raise ValueError("FIRST_ADMIN_PASSWORD must be at least 8 characters")
         return value
+
+    @field_validator("auth_cookie_samesite")
+    @classmethod
+    def _check_samesite(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"lax", "none", "strict"}:
+            raise ValueError("AUTH_COOKIE_SAMESITE must be one of: lax, none, strict")
+        return normalized
 
     @property
     def database_url(self) -> str:

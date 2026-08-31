@@ -7,6 +7,7 @@ import { Mail } from "lucide-react";
 
 import { AuthCard } from "@/components/marketing/auth-card";
 import { AuthShell } from "@/components/marketing/auth-shell";
+import { GoogleSignInButton } from "@/components/marketing/google-signin-button";
 import { PasswordInput } from "@/components/marketing/password-input";
 import { SocialButton } from "@/components/marketing/social-button";
 import { ApiError, api, setToken } from "@/lib/api";
@@ -38,11 +39,11 @@ export default function RegisterPage() {
   return (
     <AuthShell>
       <AuthCard
-        title="Create admin account"
-        subtitle="One-time setup. Disabled after the first user is created."
+        title="Create your account"
+        subtitle="Sign up with email or continue with Google"
         socialRow={
           <>
-            <SocialButton provider="google" label="Continue with Google" />
+            <GoogleSignInButton onError={setError} />
             <SocialButton provider="apple" label="Continue with Apple" />
           </>
         }

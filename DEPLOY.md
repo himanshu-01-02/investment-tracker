@@ -76,13 +76,45 @@ your trusted users have signed up to lock the instance.
 
 ### After deploy: register your users
 
-Open `https://<your-fly-app>.fly.dev/docs` (or use the frontend) and POST
-`/api/v1/auth/register` once per user. The very first registration becomes the
-admin. Once everyone is in, lock the instance:
+Open `https://<your-fly-app>.fly.dev/docs` (or use the frontend) and register
+via the **Sign up** page (or POST `/api/v1/auth/register`). The very first
+registration becomes the admin; anyone can self-register while
+`ALLOW_REGISTRATION` is `true` (the default). To lock the instance to existing
+users afterwards:
 
 ```powershell
 fly secrets set ALLOW_REGISTRATION=false
 ```
+
+### Cross-site auth cookie (REQUIRED in production)
+
+The refresh token is delivered in an httpOnly cookie. When the frontend
+(Vercel) and backend (Fly) are on different domains, the browser treats the
+cookie as cross-site, so it is only sent when marked `SameSite=None; Secure`:
+
+```powershell
+fly secrets set AUTH_COOKIE_SAMESITE=none AUTH_COOKIE_SECURE=true
+```
+
+For a same-site local setup (both on `localhost`) the defaults
+(`lax` / not-secure) work as-is.
+
+### Google sign-in (optional)
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/apis/credentials),
+   create an **OAuth 2.0 Client ID** of type **Web application**.
+2. Add your frontend origin(s) under **Authorized JavaScript origins**
+   (e.g. `http://localhost:3000` and `https://your-frontend.vercel.app`).
+3. Copy the Client ID and set it on **both** sides (they must match):
+
+   ```powershell
+   fly secrets set GOOGLE_CLIENT_ID=<client-id>.apps.googleusercontent.com
+   ```
+
+   In Vercel, set `NEXT_PUBLIC_GOOGLE_CLIENT_ID` to the same value.
+
+If `GOOGLE_CLIENT_ID` / `NEXT_PUBLIC_GOOGLE_CLIENT_ID` are left blank, the
+Google button is hidden and only email/password sign-in is available.
 
 ---
 
@@ -93,6 +125,8 @@ fly secrets set ALLOW_REGISTRATION=false
    Directory** to `frontend`.
 3. Set the environment variable:
    - `NEXT_PUBLIC_API_BASE_URL` = `https://<your-fly-app>.fly.dev`
+   - `NEXT_PUBLIC_GOOGLE_CLIENT_ID` = your Google OAuth Web client ID (optional;
+     leave unset to hide the Google button)
 4. Click Deploy.
 
 > The CORS allow-list on the backend must include the Vercel URL. If you set it

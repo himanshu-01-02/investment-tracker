@@ -1,14 +1,15 @@
 /**
  * Lightweight typed API client for the FastAPI backend.
  *
- * The token is stored in localStorage on the client; for SSR / server components
- * we don't need it for Phase 1 (auth-gated UI runs client-side).
+ * The short-lived access token is kept in memory only (never localStorage), so
+ * it is not readable by XSS. The long-lived refresh token lives in an httpOnly
+ * cookie set by the backend; call `bootstrapSession()` on app load to exchange
+ * it for a fresh access token, and `request()` transparently refreshes on 401.
  */
 
 import { decLoading, incLoading } from "./loading";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
-const TOKEN_KEY = "investtracker.token";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public detail?: unknown) {
@@ -17,18 +18,38 @@ export class ApiError extends Error {
   }
 }
 
+// In-memory access token (module scope). Cleared on logout / hard reload.
+let accessToken: string | null = null;
+
 export function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(TOKEN_KEY);
+  return accessToken;
 }
 
 export function setToken(token: string | null): void {
-  if (typeof window === "undefined") return;
-  if (token) window.localStorage.setItem(TOKEN_KEY, token);
-  else window.localStorage.removeItem(TOKEN_KEY);
+  accessToken = token;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** Exchange the httpOnly refresh cookie for a new access token. */
+export async function bootstrapSession(): Promise<boolean> {
+  try {
+    const resp = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!resp.ok) {
+      accessToken = null;
+      return false;
+    }
+    const body = (await resp.json()) as TokenResponse;
+    accessToken = body.access_token;
+    return true;
+  } catch {
+    accessToken = null;
+    return false;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
   incLoading();
   try {
     const headers = new Headers(init.headers);
@@ -38,7 +59,18 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const token = getToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
 
-    const resp = await fetch(`${API_BASE_URL}/api/v1${path}`, { ...init, headers });
+    const resp = await fetch(`${API_BASE_URL}/api/v1${path}`, {
+      ...init,
+      headers,
+      credentials: "include",
+    });
+
+    // Transparently refresh once on 401 (but never for auth endpoints).
+    if (resp.status === 401 && retry && !path.startsWith("/auth/")) {
+      if (await bootstrapSession()) {
+        return request<T>(path, init, false);
+      }
+    }
 
     if (resp.status === 204) return undefined as T;
 
@@ -513,6 +545,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
+  googleLogin: (idToken: string) =>
+    request<TokenResponse>("/auth/google", {
+      method: "POST",
+      body: JSON.stringify({ id_token: idToken }),
+    }),
+  logout: () => request<void>("/auth/logout", { method: "POST" }),
   me: () => request<UserPublic>("/auth/me"),
 
   // Accounts
@@ -580,6 +618,7 @@ export const api = {
         method: "POST",
         headers,
         body: fd,
+        credentials: "include",
       });
       const contentType = resp.headers.get("Content-Type") || "";
       const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
@@ -612,6 +651,7 @@ export const api = {
         method: "POST",
         headers,
         body: fd,
+        credentials: "include",
       });
       const contentType = resp.headers.get("Content-Type") || "";
       const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
@@ -700,6 +740,7 @@ async function uploadFile<T>(path: string, file: File): Promise<T> {
       method: "POST",
       headers,
       body: fd,
+      credentials: "include",
     });
     const contentType = resp.headers.get("Content-Type") || "";
     const body = contentType.includes("application/json") ? await resp.json() : await resp.text();

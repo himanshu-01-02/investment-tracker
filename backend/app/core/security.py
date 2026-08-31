@@ -1,3 +1,5 @@
+import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -25,6 +27,7 @@ def create_access_token(subject: str, extra: dict[str, Any] | None = None) -> st
         "sub": subject,
         "iat": int(now.timestamp()),
         "exp": int(expires.timestamp()),
+        "type": "access",
     }
     if extra:
         payload.update(extra)
@@ -33,13 +36,34 @@ def create_access_token(subject: str, extra: dict[str, Any] | None = None) -> st
 
 def decode_access_token(token: str) -> dict[str, Any]:
     """Decode + validate a JWT. Raises ``JWTError`` on failure."""
-    return jwt.decode(token, _settings.jwt_secret, algorithms=[_settings.jwt_algorithm])
+    payload = jwt.decode(token, _settings.jwt_secret, algorithms=[_settings.jwt_algorithm])
+    # Reject non-access tokens (defence in depth against token confusion).
+    if payload.get("type") not in (None, "access"):
+        raise JWTError("unexpected token type")
+    return payload
+
+
+def generate_refresh_token() -> str:
+    """Return a high-entropy opaque refresh token (stored only as a hash)."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(raw: str) -> str:
+    """SHA-256 hex digest used to persist/look up a refresh token."""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def refresh_token_expiry() -> datetime:
+    return datetime.now(UTC) + timedelta(days=_settings.refresh_token_expire_days)
 
 
 __all__ = [
     "JWTError",
     "create_access_token",
     "decode_access_token",
+    "generate_refresh_token",
     "hash_password",
+    "hash_refresh_token",
+    "refresh_token_expiry",
     "verify_password",
 ]

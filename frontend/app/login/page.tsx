@@ -7,6 +7,7 @@ import { Mail } from "lucide-react";
 
 import { AuthCard } from "@/components/marketing/auth-card";
 import { AuthShell } from "@/components/marketing/auth-shell";
+import { GoogleSignInButton } from "@/components/marketing/google-signin-button";
 import { PasswordInput } from "@/components/marketing/password-input";
 import { SocialButton } from "@/components/marketing/social-button";
 import { ApiError, api, setToken } from "@/lib/api";
@@ -40,7 +41,7 @@ export default function LoginPage() {
         subtitle="Log in to continue your investment journey"
         socialRow={
           <>
-            <SocialButton provider="google" label="Continue with Google" />
+            <GoogleSignInButton onError={setError} />
             <SocialButton provider="apple" label="Continue with Apple" />
           </>
         }
