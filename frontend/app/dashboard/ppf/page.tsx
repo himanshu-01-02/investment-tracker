@@ -15,12 +15,14 @@ import {
   type PpfEntryCreate,
   type PpfEntryKind,
 } from "@/lib/api";
+import { maskValue, usePrivacy } from "@/lib/privacy";
 
 function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
 export default function PpfPage() {
+  const { hidden } = usePrivacy();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [items, setItems] = useState<PpfEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -231,7 +233,7 @@ export default function PpfPage() {
                     <TD>{p.entry_date}</TD>
                     <TD>{accountById[p.account_id]?.name ?? p.account_id}</TD>
                     <TD className="text-xs uppercase">{p.kind}</TD>
-                    <TD className="text-right">{p.amount}</TD>
+                    <TD className="text-right">{maskValue(p.amount, hidden)}</TD>
                     <TD>{p.fy}</TD>
                     <TD className="text-muted-foreground">{p.notes ?? ""}</TD>
                     <TD>

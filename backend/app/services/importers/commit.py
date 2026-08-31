@@ -109,8 +109,11 @@ def commit_statement(
             raise ValueError(f"Account {account_id} not found")
 
     # Idempotency: same file → reuse existing row, return its summary.
+    # A *reverted* prior row is treated as absent (the user explicitly
+    # cleared its transactions, so a re-upload should re-import). We delete
+    # the tombstone so the unique file_hash is free for a fresh row.
     existing = session.exec(select(Import).where(Import.file_hash == file_hash)).first()
-    if existing is not None:
+    if existing is not None and existing.reverted_at is None:
         summary = ImportSummary.model_validate(existing.parsed_result or {
             "rows_processed": 0,
             "assets_created": 0,
@@ -126,6 +129,9 @@ def commit_statement(
             summary=summary,
             duplicate=True,
         )
+    if existing is not None and existing.reverted_at is not None:
+        session.delete(existing)
+        session.flush()
 
     imp = Import(
         user_id=user_id,

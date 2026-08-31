@@ -13,6 +13,7 @@ import {
   type Goal,
   type GoalProgress,
 } from "@/lib/api";
+import { maskValue, usePrivacy } from "@/lib/privacy";
 
 const ASSET_CLASSES: { value: AssetClass; label: string }[] = [
   { value: "equity_in", label: "Indian equity" },
@@ -33,6 +34,7 @@ function inr(n: string): string {
 }
 
 export default function GoalsPage() {
+  const { hidden } = usePrivacy();
   const [goals, setGoals] = useState<Goal[] | null>(null);
   const [progress, setProgress] = useState<Record<number, GoalProgress>>({});
   const [error, setError] = useState<string | null>(null);
@@ -201,14 +203,14 @@ export default function GoalsPage() {
                   return (
                     <TR key={g.id}>
                       <TD className="font-medium">{g.name}</TD>
-                      <TD className="text-right">{inr(g.target_amount_inr)}</TD>
+                      <TD className="text-right">{maskValue(inr(g.target_amount_inr), hidden)}</TD>
                       <TD>{g.target_date}</TD>
                       <TD className="text-xs">
                         {g.asset_class_filter && g.asset_class_filter.length > 0
                           ? g.asset_class_filter.join(", ")
                           : "all"}
                       </TD>
-                      <TD className="text-right">{p ? inr(p.current_value_inr) : "—"}</TD>
+                      <TD className="text-right">{p ? maskValue(inr(p.current_value_inr), hidden) : "—"}</TD>
                       <TD className="w-48">
                         <div className="flex items-center gap-2">
                           <div className="h-2 flex-1 rounded-full bg-muted">
@@ -223,7 +225,7 @@ export default function GoalsPage() {
                         </div>
                         {p && (
                           <div className="mt-1 text-xs text-muted-foreground">
-                            {p.days_remaining} days · {inr(p.remaining_inr)} to go
+                            {p.days_remaining} days · {maskValue(inr(p.remaining_inr), hidden)} to go
                           </div>
                         )}
                       </TD>

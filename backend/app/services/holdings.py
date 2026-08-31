@@ -25,6 +25,7 @@ Conventions
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
@@ -33,6 +34,8 @@ from typing import Iterable
 
 from app.models.enums import Currency, TransactionType
 from app.models.transaction import Transaction
+
+logger = logging.getLogger(__name__)
 
 ZERO = Decimal(0)
 
@@ -181,8 +184,20 @@ _HANDLERS = {
 }
 
 
-def compute_holdings(transactions: Iterable[Transaction]) -> dict[int, HoldingResult]:
-    """Group by asset_id, walk chronologically, return per-asset result dict."""
+def compute_holdings(
+    transactions: Iterable[Transaction], *, strict: bool = True
+) -> dict[int, HoldingResult]:
+    """Group by asset_id, walk chronologically, return per-asset result dict.
+
+    With ``strict=True`` (default), a malformed asset history (e.g. SELL
+    exceeding holdings) raises ``HoldingsError``. Tax and audit code rely on
+    this.
+
+    With ``strict=False``, problem assets are skipped (logged at WARNING) so a
+    single bad asset cannot poison aggregate read-only views (summary,
+    allocation, XIRR, holdings list). This is what you typically want for
+    dashboard endpoints when a partial CAS import leaves orphan SELLs.
+    """
     by_asset: dict[int, list[Transaction]] = defaultdict(list)
     for tx in transactions:
         by_asset[tx.asset_id].append(tx)
@@ -192,11 +207,21 @@ def compute_holdings(transactions: Iterable[Transaction]) -> dict[int, HoldingRe
         # Stable order: trade_date ascending, then by id (NULL ids sort last).
         txs.sort(key=lambda t: (t.trade_date, t.id if t.id is not None else 1 << 31))
         state = HoldingResult(asset_id=asset_id, currency=txs[0].native_currency)
-        for tx in txs:
-            handler = _HANDLERS.get(tx.type)
-            if handler is None:
-                raise HoldingsError(f"Unsupported transaction type {tx.type!r}")
-            handler(state, tx)
+        try:
+            for tx in txs:
+                handler = _HANDLERS.get(tx.type)
+                if handler is None:
+                    raise HoldingsError(f"Unsupported transaction type {tx.type!r}")
+                handler(state, tx)
+        except HoldingsError as exc:
+            if strict:
+                raise
+            logger.warning(
+                "Skipping asset %s in non-strict compute_holdings: %s",
+                asset_id,
+                exc,
+            )
+            continue
         out[asset_id] = state
 
     return out

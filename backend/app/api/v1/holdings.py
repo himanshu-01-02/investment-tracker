@@ -34,7 +34,7 @@ def get_holdings(
         stmt = stmt.where(Transaction.account_id == account_id)
     txs = list(session.exec(stmt).all())
 
-    results = compute_holdings(txs)
+    results = compute_holdings(txs, strict=False)
     if not results:
         return HoldingsResponse(items=[])
 

@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { TBody, TD, TH, THead, TR, Table } from "@/components/ui/table";
 import { ApiError, api, type Holding } from "@/lib/api";
+import { maskValue, usePrivacy } from "@/lib/privacy";
 
 function fmt(n: string, dp = 2): string {
   const v = Number(n);
@@ -15,12 +16,14 @@ function fmt(n: string, dp = 2): string {
 }
 
 export default function HoldingsPage() {
+  const { hidden } = usePrivacy();
   const [items, setItems] = useState<Holding[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [includeClosed, setIncludeClosed] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editValue, setEditValue] = useState<string>("");
   const [editTicker, setEditTicker] = useState<string>("");
+  const [editIsin, setEditIsin] = useState<string>("");
   const [editName, setEditName] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
@@ -39,6 +42,7 @@ export default function HoldingsPage() {
     setEditingId(h.asset_id);
     setEditValue(h.latest_price_native ?? "");
     setEditTicker(h.ticker ?? "");
+    setEditIsin(h.isin ?? "");
     setEditName(h.asset_name);
     setEditError(null);
   }
@@ -47,6 +51,7 @@ export default function HoldingsPage() {
     setEditingId(null);
     setEditValue("");
     setEditTicker("");
+    setEditIsin("");
     setEditName("");
     setEditError(null);
   }
@@ -95,8 +100,9 @@ export default function HoldingsPage() {
 
   async function saveRename(asset_id: number, original: Holding) {
     const tickerChanged = (editTicker || null) !== (original.ticker ?? null);
+    const isinChanged = (editIsin || null) !== (original.isin ?? null);
     const nameChanged = editName.trim() !== original.asset_name;
-    if (!tickerChanged && !nameChanged) {
+    if (!tickerChanged && !isinChanged && !nameChanged) {
       cancelEdit();
       return;
     }
@@ -109,12 +115,17 @@ export default function HoldingsPage() {
     try {
       await api.updateAsset(asset_id, {
         ticker: editTicker.trim() || null,
+        isin: editIsin.trim().toUpperCase() || null,
         name: editName.trim(),
       });
-      // If ticker changed, kick off an equity refresh so the new symbol gets a price.
-      if (tickerChanged) {
+      // If the symbol/ISIN changed, kick off the right price provider so
+      // a fresh price lands without waiting for the next scheduled refresh.
+      // Mutual funds match by ISIN against AMFI; equities match by ticker.
+      if (tickerChanged || isinChanged) {
+        const isMutualFund = original.asset_class.startsWith("mf_");
+        const source = isMutualFund ? "amfi" : "equity";
         try {
-          await api.refreshSource("equity");
+          await api.refreshSource(source);
         } catch {
           // Refresh failure is non-fatal; user can retry from the dashboard.
         }
@@ -243,11 +254,11 @@ export default function HoldingsPage() {
                           {h.asset_class}
                         </TD>
                         <TD className="text-right">{fmt(h.qty, 4)}</TD>
-                        <TD className="text-right">{fmt(h.avg_cost_native, 4)}</TD>
+                        <TD className="text-right">{maskValue(fmt(h.avg_cost_native, 4), hidden)}</TD>
                         <TD className="text-right">
                           {h.latest_price_native ? (
-                            <span className={h.manual_price ? "text-amber-600" : ""}>
-                              {fmt(h.latest_price_native, 4)}
+                            <span className={h.manual_price ? "text-amber-300" : ""}>
+                              {maskValue(fmt(h.latest_price_native, 4), hidden)}
                               {h.manual_price && (
                                 <span className="ml-1 text-[10px] uppercase">manual</span>
                               )}
@@ -257,20 +268,20 @@ export default function HoldingsPage() {
                           )}
                         </TD>
                         <TD className="text-right">
-                          {mv !== null ? fmt(String(mv)) : "—"}
+                          {mv !== null ? maskValue(fmt(String(mv)), hidden) : "—"}
                         </TD>
                         <TD
                           className={`text-right ${
                             unr !== null && unr < 0
-                              ? "text-destructive"
+                              ? "text-rose-400"
                               : unr !== null && unr > 0
-                                ? "text-emerald-600"
+                                ? "text-emerald-400"
                                 : ""
                           }`}
                         >
-                          {unr !== null ? fmt(String(unr)) : "—"}
+                          {unr !== null ? maskValue(fmt(String(unr)), hidden) : "—"}
                         </TD>
-                        <TD className="text-right">{fmt(h.realized_pnl_native)}</TD>
+                        <TD className="text-right">{maskValue(fmt(h.realized_pnl_native), hidden)}</TD>
                         <TD>{h.currency}</TD>
                         <TD>
                           {!isEditing && (
@@ -300,6 +311,15 @@ export default function HoldingsPage() {
                                 />
                                 <Input
                                   type="text"
+                                  className="w-44"
+                                  value={editIsin}
+                                  onChange={(e) => setEditIsin(e.target.value.toUpperCase())}
+                                  placeholder="ISIN (for MF auto-NAV)"
+                                  maxLength={20}
+                                  title="Set the AMFI ISIN to enable automatic NAV refresh for this mutual fund."
+                                />
+                                <Input
+                                  type="text"
                                   className="w-64"
                                   value={editName}
                                   onChange={(e) => setEditName(e.target.value)}
@@ -310,7 +330,7 @@ export default function HoldingsPage() {
                                   className="h-8 px-3 py-0 text-xs"
                                   onClick={() => saveRename(h.asset_id, h)}
                                   disabled={saving}
-                                  title="Update ticker/name and refresh price (use when a stock has been renamed, e.g. INFIBEAM → CCAVENUE)"
+                                  title="Update ticker/ISIN/name and refresh price (use when a stock has been renamed, e.g. INFIBEAM → CCAVENUE, or to wire an MF to AMFI by ISIN)"
                                 >
                                   {saving ? "Saving…" : "Save rename + refresh"}
                                 </Button>
@@ -393,10 +413,10 @@ export default function HoldingsPage() {
             <CardTitle>INR totals</CardTitle>
           </CardHeader>
           <CardContent className="space-y-1 text-sm">
-            <div>Total cost: ₹{fmt(String(totals.costINR))}</div>
-            <div>Market value: ₹{fmt(String(totals.mvINR))}</div>
-            <div>Realized P&amp;L: ₹{fmt(String(totals.realizedINR))}</div>
-            <div>Dividends received: ₹{fmt(String(totals.divsINR))}</div>
+            <div>Total cost: {maskValue(`₹${fmt(String(totals.costINR))}`, hidden)}</div>
+            <div>Market value: {maskValue(`₹${fmt(String(totals.mvINR))}`, hidden)}</div>
+            <div>Realized P&amp;L: {maskValue(`₹${fmt(String(totals.realizedINR))}`, hidden)}</div>
+            <div>Dividends received: {maskValue(`₹${fmt(String(totals.divsINR))}`, hidden)}</div>
           </CardContent>
         </Card>
         <Card>
@@ -404,10 +424,10 @@ export default function HoldingsPage() {
             <CardTitle>USD totals</CardTitle>
           </CardHeader>
           <CardContent className="space-y-1 text-sm">
-            <div>Total cost: ${fmt(String(totals.costUSD))}</div>
-            <div>Market value: ${fmt(String(totals.mvUSD))}</div>
-            <div>Realized P&amp;L: ${fmt(String(totals.realizedUSD))}</div>
-            <div>Dividends received: ${fmt(String(totals.divsUSD))}</div>
+            <div>Total cost: {maskValue(`$${fmt(String(totals.costUSD))}`, hidden)}</div>
+            <div>Market value: {maskValue(`$${fmt(String(totals.mvUSD))}`, hidden)}</div>
+            <div>Realized P&amp;L: {maskValue(`$${fmt(String(totals.realizedUSD))}`, hidden)}</div>
+            <div>Dividends received: {maskValue(`$${fmt(String(totals.divsUSD))}`, hidden)}</div>
           </CardContent>
         </Card>
       </div>

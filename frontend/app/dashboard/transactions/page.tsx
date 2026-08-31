@@ -17,6 +17,7 @@ import {
   type TransactionCreate,
   type TransactionType,
 } from "@/lib/api";
+import { maskValue, usePrivacy } from "@/lib/privacy";
 
 const TX_TYPES: { value: TransactionType; label: string }[] = [
   { value: "BUY", label: "BUY" },
@@ -33,6 +34,7 @@ function todayISO(): string {
 }
 
 export default function TransactionsPage() {
+  const { hidden } = usePrivacy();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [items, setItems] = useState<Transaction[] | null>(null);
@@ -332,9 +334,9 @@ export default function TransactionsPage() {
                     <TD>{accountById[t.account_id]?.name ?? t.account_id}</TD>
                     <TD>{assetById[t.asset_id]?.name ?? t.asset_id}</TD>
                     <TD className="text-right">{t.qty}</TD>
-                    <TD className="text-right">{t.price_native}</TD>
-                    <TD className="text-right">{t.amount_native}</TD>
-                    <TD className="text-right">{t.fees_native}</TD>
+                    <TD className="text-right">{maskValue(t.price_native, hidden)}</TD>
+                    <TD className="text-right">{maskValue(t.amount_native, hidden)}</TD>
+                    <TD className="text-right">{maskValue(t.fees_native, hidden)}</TD>
                     <TD>{t.native_currency}</TD>
                     <TD>
                       <Button variant="outline" onClick={() => onDelete(t.id)}>

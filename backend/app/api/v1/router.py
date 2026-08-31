@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     accounts,
     admin,
+    advisor,
     analytics,
     assets,
     auth,
@@ -30,3 +31,4 @@ api_router.include_router(analytics.router)
 api_router.include_router(tax.router)
 api_router.include_router(goals.router)
 api_router.include_router(admin.router)
+api_router.include_router(advisor.router)

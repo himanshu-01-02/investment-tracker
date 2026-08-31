@@ -42,6 +42,21 @@ def test_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[object]:
     yield engine
 
 
+@pytest.fixture(autouse=True)
+def _no_amfi_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent the MF Central importer from hitting amfiindia.com during tests.
+
+    The importer calls :func:`amfi_lookup.find_scheme` for every parsed row;
+    by default this would trigger a NAVAll.txt download. Tests that need the
+    matcher to actually succeed should override this fixture (or directly
+    patch ``_load_amfi_index``) with a curated scheme list.
+    """
+    from app.services.importers import amfi_lookup
+
+    amfi_lookup.reset_cache()
+    monkeypatch.setattr(amfi_lookup, "_load_amfi_index", lambda *a, **kw: [])
+
+
 @pytest.fixture
 def session(test_engine: object) -> Iterator[Session]:
     with Session(test_engine) as s:  # type: ignore[arg-type]

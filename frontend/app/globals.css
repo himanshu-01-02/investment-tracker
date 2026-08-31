@@ -14,18 +14,28 @@
     --destructive: 0 72% 51%;
     --card: 0 0% 100%;
     --radius: 0.5rem;
+
+    /* Marketing / auth visual language (mockup-inspired). Scoped so the
+       dashboard tokens above are not affected. */
+    --brand-from: 188 95% 55%;   /* cyan ~#22d3ee */
+    --brand-mid: 217 91% 60%;    /* blue  ~#3b82f6 */
+    --brand-to: 270 91% 65%;     /* violet ~#a855f7 */
+    --marketing-bg: 226 60% 6%;  /* deep navy */
+    --marketing-bg-2: 224 55% 11%;
+    --marketing-grid: 220 40% 22%;
   }
 
   .dark {
-    --background: 222 47% 8%;
+    /* Futuristic dashboard palette. Aligned with the auth screen. */
+    --background: 226 60% 6%;
     --foreground: 210 40% 98%;
-    --muted: 217 33% 17%;
-    --muted-foreground: 215 20% 65%;
-    --border: 217 33% 22%;
-    --primary: 217 91% 60%;
+    --muted: 222 30% 14%;
+    --muted-foreground: 215 18% 60%;
+    --border: 220 30% 18%;
+    --primary: 188 95% 55%;
     --primary-foreground: 222 47% 11%;
-    --destructive: 0 63% 45%;
-    --card: 222 47% 11%;
+    --destructive: 350 85% 65%;
+    --card: 222 35% 10%;
   }
 
   * {
@@ -33,5 +43,179 @@
   }
   body {
     @apply bg-background text-foreground;
+    font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system,
+      "Segoe UI", Roboto, sans-serif;
+  }
+}
+
+@layer utilities {
+  .gradient-text {
+    background-image: linear-gradient(
+      90deg,
+      hsl(var(--brand-from)) 0%,
+      hsl(var(--brand-mid)) 50%,
+      hsl(var(--brand-to)) 100%
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .gradient-border {
+    position: relative;
+    isolation: isolate;
+  }
+  .gradient-border::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(
+      135deg,
+      hsl(var(--brand-from) / 0.9),
+      hsl(var(--brand-to) / 0.9) 60%,
+      hsl(var(--brand-from) / 0.4)
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .auth-glow {
+    box-shadow:
+      0 0 0 1px hsl(var(--brand-from) / 0.25),
+      0 8px 24px -4px hsl(var(--brand-mid) / 0.45),
+      0 14px 50px -10px hsl(var(--brand-to) / 0.45);
+  }
+
+  .grid-pattern {
+    background-image:
+      linear-gradient(hsl(var(--marketing-grid) / 0.35) 1px, transparent 1px),
+      linear-gradient(90deg, hsl(var(--marketing-grid) / 0.35) 1px, transparent 1px);
+    background-size: 56px 56px;
+  }
+
+  .marketing-bg {
+    background-color: hsl(var(--marketing-bg));
+    background-image:
+      radial-gradient(
+        ellipse 60% 50% at 20% 20%,
+        hsl(var(--brand-mid) / 0.25),
+        transparent 60%
+      ),
+      radial-gradient(
+        ellipse 50% 40% at 85% 30%,
+        hsl(var(--brand-to) / 0.22),
+        transparent 65%
+      ),
+      radial-gradient(
+        ellipse 80% 50% at 50% 110%,
+        hsl(var(--brand-from) / 0.18),
+        transparent 70%
+      ),
+      linear-gradient(
+        180deg,
+        hsl(var(--marketing-bg)) 0%,
+        hsl(var(--marketing-bg-2)) 100%
+      );
+  }
+
+  /* Premium glass panel — soft cyan ring on hover. */
+  .glass-panel {
+    background: linear-gradient(
+      180deg,
+      hsl(222 35% 12% / 0.65),
+      hsl(222 40% 9% / 0.55)
+    );
+    border: 1px solid hsl(220 30% 22% / 0.7);
+    box-shadow:
+      inset 0 1px 0 hsl(255 100% 100% / 0.05),
+      0 1px 0 hsl(0 0% 0% / 0.45);
+    transition: border-color 200ms ease, box-shadow 200ms ease;
+  }
+  .glass-panel:hover {
+    border-color: hsl(var(--brand-from) / 0.45);
+    box-shadow:
+      inset 0 1px 0 hsl(255 100% 100% / 0.06),
+      0 0 0 1px hsl(var(--brand-from) / 0.18),
+      0 8px 32px -12px hsl(var(--brand-mid) / 0.35);
+  }
+
+  /* Neon-tinted value pills used in tables/lists. */
+  .neon-pill {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 9999px;
+    padding: 2px 8px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    font-size: 11px;
+    letter-spacing: 0.01em;
+  }
+  .neon-pill-pos {
+    color: hsl(155 80% 70%);
+    background: hsl(155 80% 50% / 0.12);
+    border: 1px solid hsl(155 80% 50% / 0.25);
+    text-shadow: 0 0 12px hsl(155 80% 55% / 0.4);
+  }
+  .neon-pill-neg {
+    color: hsl(350 90% 75%);
+    background: hsl(350 85% 60% / 0.12);
+    border: 1px solid hsl(350 85% 60% / 0.25);
+    text-shadow: 0 0 12px hsl(350 85% 65% / 0.4);
+  }
+  .neon-pill-zero {
+    color: hsl(220 15% 65%);
+    background: hsl(220 15% 40% / 0.18);
+    border: 1px solid hsl(220 15% 40% / 0.35);
+  }
+
+  /* Custom dark scrollbar for scroll regions inside panels. */
+  .scroll-cyan {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--brand-from) / 0.4) transparent;
+  }
+  .scroll-cyan::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .scroll-cyan::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .scroll-cyan::-webkit-scrollbar-thumb {
+    background: linear-gradient(
+      180deg,
+      hsl(var(--brand-from) / 0.55),
+      hsl(var(--brand-to) / 0.55)
+    );
+    border-radius: 9999px;
+  }
+  .scroll-cyan::-webkit-scrollbar-thumb:hover {
+    background: linear-gradient(
+      180deg,
+      hsl(var(--brand-from) / 0.85),
+      hsl(var(--brand-to) / 0.85)
+    );
+  }
+
+  /* Slow pulse for status dots / particles. */
+  @keyframes pulse-soft {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.55; transform: scale(1.15); }
+  }
+  .animate-pulse-soft {
+    animation: pulse-soft 2.2s ease-in-out infinite;
+  }
+
+  @keyframes float-y {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-6px); }
+  }
+  .animate-float-y {
+    animation: float-y 4s ease-in-out infinite;
   }
 }

@@ -54,8 +54,38 @@ class Settings(BaseSettings):
     # ----- Providers (used in Phase 3; empty = feature disabled) -----
     goldapi_key: str = ""
 
-    # ----- Scheduler (cron-based daily price/FX refresh) -----
+    # ----- Scheduler (cron-based price/FX refresh) -----
     scheduler_enabled: bool = True
+    # Intraday refresh (multiple times per day during market hours).
+    # Set to False to revert to one-shot daily fetches only.
+    prices_intraday_enabled: bool = True
+
+    # ----- Staleness thresholds (used by /admin/refresh/auto) -----
+    # When the last successful fetch is older than these limits, the
+    # auto-refresh endpoint kicks off a background fetch on dashboard load.
+    stale_fx_minutes: int = 90
+    stale_equity_minutes: int = 60
+    stale_gold_minutes: int = 90
+    stale_amfi_hours: int = 26
+
+    # ----- Advisor bot (LLM-powered) -----
+    # Empty api_key disables the /advisor endpoints (503).
+    advisor_llm_provider: str = "openai"  # openai | openai-compatible
+    advisor_llm_base_url: str = "https://api.openai.com/v1"
+    advisor_llm_api_key: str = ""
+    advisor_llm_model: str = "gpt-4o-mini"
+    advisor_llm_temperature: float = 0.2
+    advisor_llm_max_tokens: int = 1500
+    advisor_llm_timeout_seconds: float = 30.0
+    # Per-user daily call quota (in-memory counter, resets at UTC midnight).
+    advisor_daily_call_limit: int = 20
+
+    # Market news / web search (used by market_movers + next_surge_ideas).
+    # Empty key = those intents refuse gracefully instead of hallucinating.
+    advisor_news_provider: str = "tavily"  # tavily | none
+    advisor_news_api_key: str = ""
+    advisor_news_max_results: int = 8
+    advisor_news_max_age_hours: int = 48
 
     @field_validator("backend_cors_origins", mode="before")
     @classmethod

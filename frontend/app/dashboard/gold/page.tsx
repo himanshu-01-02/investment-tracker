@@ -15,6 +15,7 @@ import {
   type GoldHolding,
   type GoldHoldingCreate,
 } from "@/lib/api";
+import { maskValue, usePrivacy } from "@/lib/privacy";
 
 const FORMS: { value: GoldForm; label: string }[] = [
   { value: "coin", label: "Coin" },
@@ -28,6 +29,7 @@ function todayISO(): string {
 }
 
 export default function GoldPage() {
+  const { hidden } = usePrivacy();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [items, setItems] = useState<GoldHolding[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -279,9 +281,9 @@ export default function GoldPage() {
                     <TD className="text-xs uppercase">{g.form}</TD>
                     <TD className="text-right">{g.grams}</TD>
                     <TD className="text-right">{g.purity}</TD>
-                    <TD className="text-right">{g.purchase_price_inr}</TD>
-                    <TD className="text-right">{g.making_charges_inr}</TD>
-                    <TD className="text-right">{g.gst_inr}</TD>
+                    <TD className="text-right">{maskValue(g.purchase_price_inr, hidden)}</TD>
+                    <TD className="text-right">{maskValue(g.making_charges_inr, hidden)}</TD>
+                    <TD className="text-right">{maskValue(g.gst_inr, hidden)}</TD>
                     <TD>
                       <Button variant="outline" onClick={() => onDelete(g.id)}>
                         Delete

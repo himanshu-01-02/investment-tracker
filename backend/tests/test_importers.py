@@ -247,13 +247,27 @@ def test_revert_import_deletes_transactions() -> None:
 def test_reminders_lists_overdue_accounts() -> None:
     client, h = _auth_client()
     try:
-        # Never imported → overdue.
-        a1 = client.post(
+        # Empty placeholder account (zero transactions) \u2014 must NOT be flagged
+        # as "never imported"; that nags the user forever for accounts they
+        # may have created and abandoned.
+        client.post(
+            "/api/v1/accounts",
+            json={"name": "Empty Placeholder", "broker_type": "zerodha_demat"},
+            headers=h,
+        ).json()
+        # Stale Zerodha account: imported once, then we artificially age its
+        # last_imported_at to be older than the threshold.
+        stale = client.post(
             "/api/v1/accounts",
             json={"name": "Zerodha A", "broker_type": "zerodha_demat"},
             headers=h,
         ).json()
-        # Vested with recent import → not overdue.
+        client.post(
+            f"/api/v1/imports/zerodha?account_id={stale['id']}",
+            files={"file": ("tb.csv", io.BytesIO(ZERODHA_CSV), "text/csv")},
+            headers=h,
+        )
+        # Vested with recent import \u2014 not overdue.
         a2 = client.post(
             "/api/v1/accounts",
             json={"name": "Vested", "broker_type": "vested", "currency": "USD"},
@@ -271,19 +285,36 @@ def test_reminders_lists_overdue_accounts() -> None:
             headers=h,
         )
 
+        # Age the stale account beyond the threshold.
+        from datetime import datetime, timedelta, timezone
+
+        from sqlmodel import Session, select
+
+        from app.core.db import engine
+        from app.models.account import Account
+
+        with Session(engine) as s:
+            acc = s.exec(
+                select(Account).where(Account.id == stale["id"])
+            ).first()
+            assert acc is not None
+            acc.last_imported_at = datetime.now(timezone.utc) - timedelta(days=30)
+            s.add(acc)
+            s.commit()
+
         r = client.get("/api/v1/imports/reminders", headers=h)
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["threshold_days"] == 15
         names = [o["name"] for o in body["overdue"]]
         assert "Zerodha A" in names
-        assert "Vested" not in names
-        assert "PPF" not in names
+        assert "Empty Placeholder" not in names  # empty \u2192 suppressed
+        assert "Vested" not in names  # recent
+        assert "PPF" not in names  # broker_type excluded
 
-        # Verify days_since=None for never-imported.
         z = next(o for o in body["overdue"] if o["name"] == "Zerodha A")
-        assert z["last_imported_at"] is None
-        assert z["days_since"] is None
+        assert z["last_imported_at"] is not None
+        assert z["days_since"] is not None and z["days_since"] >= 15
     finally:
         client.__exit__(None, None, None)
 

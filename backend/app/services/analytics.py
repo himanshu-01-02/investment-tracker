@@ -102,7 +102,7 @@ def enrich_holdings(
     if account_id is not None:
         stmt = stmt.where(Transaction.account_id == account_id)
     txs = list(session.exec(stmt).all())
-    holdings = compute_holdings(txs)
+    holdings = compute_holdings(txs, strict=False)
     if not holdings:
         return [], latest_fx_inr(session)
 
@@ -380,6 +380,28 @@ class AllocationBucket:
     value_inr: Decimal
 
 
+# Group fine-grained asset classes into broader buckets for allocation display.
+# Indian and US equity/ETF stay separate; gold ETFs roll into the Indian ETF
+# bucket; all mutual fund variants collapse into a single "Mutual fund" bucket.
+_ASSET_CLASS_GROUPS: dict[str, tuple[str, str]] = {
+    "equity_in": ("equity_in", "Equity (IN)"),
+    "equity_us": ("equity_us", "Equity (US)"),
+    "etf_in": ("etf_in", "ETF (IN)"),
+    "etf_us": ("etf_us", "ETF (US)"),
+    "gold_etf": ("etf_in", "ETF (IN)"),
+    "mf_equity": ("mutual_fund", "Mutual fund"),
+    "mf_debt": ("mutual_fund", "Mutual fund"),
+    "mf_hybrid": ("mutual_fund", "Mutual fund"),
+    "reit": ("reit", "REIT"),
+}
+
+
+def _asset_class_group(asset_class: str) -> tuple[str, str]:
+    return _ASSET_CLASS_GROUPS.get(
+        asset_class, (asset_class, asset_class.replace("_", " ").title())
+    )
+
+
 def compute_allocation(
     session: Session, *, user_id: int, dimension: str = "asset_class"
 ) -> list[AllocationBucket]:
@@ -389,10 +411,13 @@ def compute_allocation(
 
     if dimension == "asset_class":
         buckets: dict[str, Decimal] = defaultdict(Decimal)
+        labels: dict[str, str] = {"ppf": "PPF", "physical_gold": "Physical gold"}
         for e in enriched:
             if e.market_value_inr is None:
                 continue
-            buckets[e.asset.asset_class] += e.market_value_inr
+            key, label = _asset_class_group(e.asset.asset_class)
+            buckets[key] += e.market_value_inr
+            labels.setdefault(key, label)
         # Tack on PPF and physical gold so allocation reflects full net worth.
         ppf = compute_ppf_summary(session, user_id=user_id)
         gold = compute_gold_summary(session, user_id=user_id)
@@ -400,7 +425,6 @@ def compute_allocation(
             buckets["ppf"] += ppf.balance_inr
         if gold.value_inr > 0:
             buckets["physical_gold"] += gold.value_inr
-        labels = {"ppf": "PPF", "physical_gold": "Physical gold"}
         return [
             AllocationBucket(key=k, label=labels.get(k, k), value_inr=v)
             for k, v in buckets.items()
@@ -425,7 +449,7 @@ def compute_allocation(
     fx_inr = latest_fx_inr(session)
     prices = latest_prices_by_asset(session)
     for acc_id, acc_txs in by_acc_txs.items():
-        for asset_id, h in compute_holdings(acc_txs).items():
+        for asset_id, h in compute_holdings(acc_txs, strict=False).items():
             if asset_id in excluded_ids:
                 continue
             price = prices.get(asset_id)
@@ -487,7 +511,7 @@ def compute_per_asset_xirr(session: Session, *, user_id: int) -> dict[int, Decim
     for asset_id, txs in by_asset.items():
         cfs = _txn_cashflows_inr(txs, asset_currency=asset_currency, fx_inr=fx_inr)
         # Add terminal value if still holding.
-        h = compute_holdings(txs).get(asset_id)
+        h = compute_holdings(txs, strict=False).get(asset_id)
         if h and h.qty > 0 and asset_id in prices:
             mv_native = h.qty * prices[asset_id].close_native
             mv_inr = _to_inr(mv_native, h.currency, fx_inr)

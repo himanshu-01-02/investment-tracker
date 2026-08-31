@@ -5,6 +5,8 @@
  * we don't need it for Phase 1 (auth-gated UI runs client-side).
  */
 
+import { decLoading, incLoading } from "./loading";
+
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 const TOKEN_KEY = "investtracker.token";
 
@@ -27,31 +29,36 @@ export function setToken(token: string | null): void {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (!headers.has("Content-Type") && init.body) {
-    headers.set("Content-Type", "application/json");
+  incLoading();
+  try {
+    const headers = new Headers(init.headers);
+    if (!headers.has("Content-Type") && init.body) {
+      headers.set("Content-Type", "application/json");
+    }
+    const token = getToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+
+    const resp = await fetch(`${API_BASE_URL}/api/v1${path}`, { ...init, headers });
+
+    if (resp.status === 204) return undefined as T;
+
+    const contentType = resp.headers.get("Content-Type") || "";
+    const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
+
+    if (!resp.ok) {
+      const detail =
+        typeof body === "object" && body !== null && "detail" in body
+          ? (body as { detail: unknown }).detail
+          : body;
+      const message =
+        typeof detail === "string" ? detail : `Request failed with status ${resp.status}`;
+      throw new ApiError(resp.status, message, detail);
+    }
+
+    return body as T;
+  } finally {
+    decLoading();
   }
-  const token = getToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-
-  const resp = await fetch(`${API_BASE_URL}/api/v1${path}`, { ...init, headers });
-
-  if (resp.status === 204) return undefined as T;
-
-  const contentType = resp.headers.get("Content-Type") || "";
-  const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
-
-  if (!resp.ok) {
-    const detail =
-      typeof body === "object" && body !== null && "detail" in body
-        ? (body as { detail: unknown }).detail
-        : body;
-    const message =
-      typeof detail === "string" ? detail : `Request failed with status ${resp.status}`;
-    throw new ApiError(resp.status, message, detail);
-  }
-
-  return body as T;
 }
 
 // ----- Auth types & calls -----
@@ -276,6 +283,20 @@ export type RemindersResponse = {
   threshold_days: number;
   overdue: OverdueAccount[];
 };
+export type MfcentralManualEntry = {
+  folio: string;
+  scheme: string;
+  invested: string; // decimals as strings to preserve precision
+  units: string;
+  nav: string;
+  nav_date: string; // YYYY-MM-DD
+  isin?: string | null;
+  scheme_code?: string | null;
+};
+export type MfcentralManualRequest = {
+  as_of?: string; // YYYY-MM-DD
+  entries: MfcentralManualEntry[];
+};
 
 // ----- Phase 5/6 analytics, tax, goals -----
 
@@ -317,6 +338,58 @@ export type AssetXirr = {
   asset_id: number;
   asset_name: string;
   xirr: string | null;
+};
+
+// ----- Advisor bot -----
+
+export type AdvisorIntent =
+  | "bad_investment_review"
+  | "allocation_advice"
+  | "market_movers"
+  | "next_surge_ideas";
+
+export type AdvisorVerdict =
+  | "KEEP"
+  | "REVIEW"
+  | "TRIM"
+  | "EXIT_CANDIDATE"
+  | "INFO";
+
+export type AdvisorFinding = {
+  title: string;
+  verdict: AdvisorVerdict;
+  asset_ref: number | null;
+  why: string;
+  evidence: string[];
+  next_step: string;
+};
+
+export type AdvisorResponse = {
+  intent: AdvisorIntent | "refusal";
+  summary: string;
+  findings: AdvisorFinding[];
+  questions_for_user: string[];
+  disclaimer: string;
+};
+
+export type AdvisorConfig = {
+  llm_configured: boolean;
+  news_configured: boolean;
+  llm_model: string;
+  daily_call_limit: number;
+};
+
+export type AdvisorProfile = {
+  age?: number | null;
+  investment_horizon_years?: number | null;
+  risk_tolerance?: "low" | "moderate" | "high" | null;
+  monthly_sip_capacity_inr?: number | null;
+};
+
+export type AdvisorAskRequest = {
+  intent: AdvisorIntent;
+  question: string;
+  profile?: AdvisorProfile | null;
 };
 
 export type CGainRow = {
@@ -373,6 +446,23 @@ export type RefreshResult = {
   fx_upserted?: number;
   note?: string;
 };
+export type ProviderStatus = {
+  source: string;
+  last_ok: string | null;
+  age_seconds: number | null;
+  is_stale: boolean;
+  threshold_seconds: number;
+  in_progress: boolean;
+};
+export type RefreshStatusResponse = {
+  now: string;
+  providers: ProviderStatus[];
+};
+export type AutoRefreshResponse = {
+  triggered: string[];
+  skipped: string[];
+  in_progress: string[];
+};
 export type LatestPriceRow = {
   asset_id: number;
   as_of: string;
@@ -380,6 +470,14 @@ export type LatestPriceRow = {
   currency: Currency;
 };
 export type LatestFxRow = { pair: string; as_of: string; rate: string };
+
+export type MarketIndexRow = {
+  symbol: string;
+  label: string;
+  value: string | null;
+  change_pct: number | null;
+  currency: string;
+};
 
 export type ManualPriceRequest = {
   asset_id: number;
@@ -467,28 +565,75 @@ export const api = {
     uploadFile<ImportResult>(`/imports/zerodha?account_id=${account_id}`, file),
   importVested: (account_id: number, file: File) =>
     uploadFile<ImportResult>(`/imports/vested?account_id=${account_id}`, file),
-  importCas: (password: string, file: File) => {
-    const headers = new Headers();
-    const token = getToken();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-    const fd = new FormData();
-    if (password) {
-      fd.append("password", password);
+  importCas: async (password: string, file: File) => {
+    incLoading();
+    try {
+      const headers = new Headers();
+      const token = getToken();
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+      const fd = new FormData();
+      if (password) {
+        fd.append("password", password);
+      }
+      fd.append("file", file);
+      const resp = await fetch(`${API_BASE_URL}/api/v1/imports/cas`, {
+        method: "POST",
+        headers,
+        body: fd,
+      });
+      const contentType = resp.headers.get("Content-Type") || "";
+      const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
+      if (!resp.ok) {
+        const detail =
+          typeof body === "object" && body !== null && "detail" in body
+            ? (body as { detail: unknown }).detail
+            : body;
+        const message =
+          typeof detail === "string" ? detail : `Upload failed with status ${resp.status}`;
+        throw new ApiError(resp.status, message, detail);
+      }
+      return body as ImportResult;
+    } finally {
+      decLoading();
     }
-    fd.append("file", file);
-    return fetch(`${API_BASE_URL}/api/v1/imports/cas`, { method: "POST", headers, body: fd }).then(
-      async (resp) => {
-        const contentType = resp.headers.get("Content-Type") || "";
-        const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
-        if (!resp.ok) {
-          const detail = typeof body === "object" && body !== null && "detail" in body ? (body as any).detail : body;
-          const message = typeof detail === "string" ? detail : `Upload failed with status ${resp.status}`;
-          throw new ApiError(resp.status, message, detail);
-        }
-        return body as ImportResult;
-      },
-    );
   },
+  importMfcentral: async (password: string, file: File) => {
+    incLoading();
+    try {
+      const headers = new Headers();
+      const token = getToken();
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+      const fd = new FormData();
+      if (password) {
+        fd.append("password", password);
+      }
+      fd.append("file", file);
+      const resp = await fetch(`${API_BASE_URL}/api/v1/imports/mfcentral`, {
+        method: "POST",
+        headers,
+        body: fd,
+      });
+      const contentType = resp.headers.get("Content-Type") || "";
+      const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
+      if (!resp.ok) {
+        const detail =
+          typeof body === "object" && body !== null && "detail" in body
+            ? (body as { detail: unknown }).detail
+            : body;
+        const message =
+          typeof detail === "string" ? detail : `Upload failed with status ${resp.status}`;
+        throw new ApiError(resp.status, message, detail);
+      }
+      return body as ImportResult;
+    } finally {
+      decLoading();
+    }
+  },
+  importMfcentralManual: (payload: MfcentralManualRequest) =>
+    request<ImportResult>("/imports/mfcentral/manual", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   listImports: () => request<ImportListItem[]>("/imports"),
   revertImport: (id: number) =>
     request<ImportListItem>(`/imports/${id}/revert`, { method: "POST" }),
@@ -516,11 +661,15 @@ export const api = {
   // Admin (price refresh)
   refreshSource: (source: string) =>
     request<RefreshResult>(`/admin/refresh/${source}`, { method: "POST" }),
+  refreshAuto: () =>
+    request<AutoRefreshResponse>("/admin/refresh/auto", { method: "POST" }),
+  refreshStatus: () => request<RefreshStatusResponse>("/admin/refresh/status"),
   getSettings: () => request<UserSettings>("/admin/settings"),
   updateSettings: (body: Partial<UserSettings>) =>
     request<UserSettings>("/admin/settings", { method: "PATCH", body: JSON.stringify(body) }),
   latestPrices: () => request<LatestPriceRow[]>("/admin/prices/latest"),
   latestFx: () => request<LatestFxRow[]>("/admin/fx/latest"),
+  marketIndices: () => request<MarketIndexRow[]>("/admin/market/indices"),
   setManualPrice: (body: ManualPriceRequest) =>
     request<ManualPriceResponse>("/admin/prices/manual", {
       method: "POST",
@@ -528,30 +677,43 @@ export const api = {
     }),
   clearManualPrice: (asset_id: number) =>
     request<void>(`/admin/prices/manual/${asset_id}`, { method: "DELETE" }),
+
+  // Advisor bot
+  advisorConfig: () => request<AdvisorConfig>("/advisor/config"),
+  advisorAsk: (body: AdvisorAskRequest) =>
+    request<AdvisorResponse>("/advisor/ask", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };
 
 async function uploadFile<T>(path: string, file: File): Promise<T> {
-  const headers = new Headers();
-  const token = getToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  const fd = new FormData();
-  fd.append("file", file);
-  // Don't set Content-Type — browser provides multipart boundary.
-  const resp = await fetch(`${API_BASE_URL}/api/v1${path}`, {
-    method: "POST",
-    headers,
-    body: fd,
-  });
-  const contentType = resp.headers.get("Content-Type") || "";
-  const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
-  if (!resp.ok) {
-    const detail =
-      typeof body === "object" && body !== null && "detail" in body
-        ? (body as { detail: unknown }).detail
-        : body;
-    const message =
-      typeof detail === "string" ? detail : `Upload failed with status ${resp.status}`;
-    throw new ApiError(resp.status, message, detail);
+  incLoading();
+  try {
+    const headers = new Headers();
+    const token = getToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    const fd = new FormData();
+    fd.append("file", file);
+    // Don't set Content-Type — browser provides multipart boundary.
+    const resp = await fetch(`${API_BASE_URL}/api/v1${path}`, {
+      method: "POST",
+      headers,
+      body: fd,
+    });
+    const contentType = resp.headers.get("Content-Type") || "";
+    const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
+    if (!resp.ok) {
+      const detail =
+        typeof body === "object" && body !== null && "detail" in body
+          ? (body as { detail: unknown }).detail
+          : body;
+      const message =
+        typeof detail === "string" ? detail : `Upload failed with status ${resp.status}`;
+      throw new ApiError(resp.status, message, detail);
+    }
+    return body as T;
+  } finally {
+    decLoading();
   }
-  return body as T;
 }

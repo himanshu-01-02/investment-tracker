@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { TBody, TD, TH, THead, TR, Table } from "@/components/ui/table";
 import { ApiError, api, type CGainReport } from "@/lib/api";
+import { maskValue, usePrivacy } from "@/lib/privacy";
 
 function inr(n: string): string {
   const v = Number(n);
@@ -25,6 +26,7 @@ function currentFy(): string {
 }
 
 export default function TaxPage() {
+  const { hidden } = usePrivacy();
   const [fy, setFy] = useState(currentFy());
   const [report, setReport] = useState<CGainReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,13 +97,13 @@ export default function TaxPage() {
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>STCG total ({report.fy})</CardDescription>
-              <CardTitle className="text-2xl">{inr(report.stcg_total)}</CardTitle>
+              <CardTitle className="text-2xl">{maskValue(inr(report.stcg_total), hidden)}</CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>LTCG total ({report.fy})</CardDescription>
-              <CardTitle className="text-2xl">{inr(report.ltcg_total)}</CardTitle>
+              <CardTitle className="text-2xl">{maskValue(inr(report.ltcg_total), hidden)}</CardTitle>
             </CardHeader>
           </Card>
         </div>
@@ -109,15 +111,15 @@ export default function TaxPage() {
 
       {report && (
         <>
-          <CGainTable title="Short-term capital gains" rows={stcg} />
-          <CGainTable title="Long-term capital gains" rows={ltcg} />
+          <CGainTable title="Short-term capital gains" rows={stcg} hidden={hidden} />
+          <CGainTable title="Long-term capital gains" rows={ltcg} hidden={hidden} />
         </>
       )}
     </div>
   );
 }
 
-function CGainTable({ title, rows }: { title: string; rows: CGainReport["rows"] }) {
+function CGainTable({ title, rows, hidden }: { title: string; rows: CGainReport["rows"]; hidden: boolean }) {
   return (
     <Card>
       <CardHeader>
@@ -153,9 +155,9 @@ function CGainTable({ title, rows }: { title: string; rows: CGainReport["rows"] 
                   <TD>{r.purchase_date}</TD>
                   <TD className="text-right">{r.holding_days}</TD>
                   <TD className="text-right">{r.qty}</TD>
-                  <TD className="text-right">{inr(r.cost_basis)}</TD>
-                  <TD className="text-right">{inr(r.proceeds)}</TD>
-                  <TD className="text-right font-medium">{inr(r.gain)}</TD>
+                  <TD className="text-right">{maskValue(inr(r.cost_basis), hidden)}</TD>
+                  <TD className="text-right">{maskValue(inr(r.proceeds), hidden)}</TD>
+                  <TD className="text-right font-medium">{maskValue(inr(r.gain), hidden)}</TD>
                 </TR>
               ))}
             </TBody>

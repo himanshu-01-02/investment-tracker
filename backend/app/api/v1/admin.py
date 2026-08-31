@@ -2,20 +2,51 @@
 
 from __future__ import annotations
 
-from datetime import date
+import asyncio
+import logging
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 from sqlmodel import select
 
 from app.api.deps import CurrentUser, SessionDep
+from app.core.config import get_settings
 from app.models.asset import Asset
 from app.models.market import FxRate, Price
 from app.models.user_settings import UserSettings
-from app.services.prices.scheduler import PROVIDERS, run_provider
+from app.services.prices.scheduler import (
+    PROVIDERS,
+    is_provider_running,
+    read_last_ok,
+    run_provider,
+)
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+def _staleness_threshold_seconds(name: str) -> int:
+    s = get_settings()
+    if name == "fx":
+        return s.stale_fx_minutes * 60
+    if name == "equity":
+        return s.stale_equity_minutes * 60
+    if name == "gold":
+        return s.stale_gold_minutes * 60
+    if name == "amfi":
+        return s.stale_amfi_hours * 3600
+    return 24 * 3600
+
+
+async def _run_provider_safe(name: str) -> None:
+    """Background-task wrapper: log but never raise."""
+    try:
+        await run_provider(name)
+    except Exception:  # noqa: BLE001
+        log.exception("background refresh of %s crashed", name)
 
 
 class RefreshResponse(BaseModel):
@@ -53,6 +84,109 @@ class ManualPriceResponse(BaseModel):
     currency: str
 
 
+class ProviderStatus(BaseModel):
+    source: str
+    last_ok: datetime | None
+    age_seconds: int | None
+    is_stale: bool
+    threshold_seconds: int
+    in_progress: bool
+
+
+class RefreshStatusResponse(BaseModel):
+    now: datetime
+    providers: list[ProviderStatus]
+
+
+class AutoRefreshResponse(BaseModel):
+    triggered: list[str]
+    skipped: list[str]
+    in_progress: list[str]
+
+
+@router.get("/refresh/status", response_model=RefreshStatusResponse)
+def refresh_status(session: SessionDep, _user: CurrentUser) -> RefreshStatusResponse:
+    now = datetime.now(timezone.utc)
+    providers: list[ProviderStatus] = []
+    for name in sorted(PROVIDERS.keys()):
+        last = read_last_ok(session, name)
+        threshold = _staleness_threshold_seconds(name)
+        if last is None:
+            age: int | None = None
+            stale = True
+        else:
+            age = max(0, int((now - last).total_seconds()))
+            stale = age > threshold
+        providers.append(
+            ProviderStatus(
+                source=name,
+                last_ok=last,
+                age_seconds=age,
+                is_stale=stale,
+                threshold_seconds=threshold,
+                in_progress=is_provider_running(name),
+            )
+        )
+    return RefreshStatusResponse(now=now, providers=providers)
+
+
+@router.post("/refresh/auto", response_model=AutoRefreshResponse)
+async def refresh_auto(
+    background: BackgroundTasks,
+    session: SessionDep,
+    _user: CurrentUser,
+) -> AutoRefreshResponse:
+    """Kick off background refresh for any stale provider; return immediately.
+
+    Idempotent: if a provider is already running (lock held), it's reported as
+    ``in_progress`` and not re-scheduled.
+    """
+    now = datetime.now(timezone.utc)
+    triggered: list[str] = []
+    skipped: list[str] = []
+    in_progress: list[str] = []
+
+    # FX must run before gold (gold conversion needs latest USDINR). If both
+    # are stale, we still fire them as independent tasks — the FX writer
+    # commits before the gold reader queries, and even if not, the gold task
+    # falls back to the previous FX rate (good enough for the next tick).
+    loop = asyncio.get_running_loop()
+    for name in sorted(PROVIDERS.keys()):
+        if is_provider_running(name):
+            in_progress.append(name)
+            continue
+        last = read_last_ok(session, name)
+        threshold = _staleness_threshold_seconds(name)
+        stale = last is None or (now - last).total_seconds() > threshold
+        if not stale:
+            skipped.append(name)
+            continue
+        # Schedule via FastAPI BackgroundTasks; runs after response is sent.
+        # We pass ``loop`` so the worker thread can post the coroutine back to
+        # the main event loop where ``asyncio.Lock`` was originally bound.
+        background.add_task(_schedule_refresh, name, loop)
+        triggered.append(name)
+    return AutoRefreshResponse(
+        triggered=triggered, skipped=skipped, in_progress=in_progress
+    )
+
+
+def _schedule_refresh(name: str, loop: asyncio.AbstractEventLoop) -> None:
+    """Schedule ``_run_provider_safe(name)`` on the main event loop.
+
+    Runs in a worker thread (FastAPI executes sync BackgroundTasks in a
+    threadpool), so we use ``run_coroutine_threadsafe`` to hand the coroutine
+    back to the main loop where module-level ``asyncio.Lock`` objects are
+    bound. We don't wait for completion — the refresh runs in the background.
+    """
+    try:
+        asyncio.run_coroutine_threadsafe(_run_provider_safe(name), loop)
+    except Exception:  # noqa: BLE001
+        log.exception("failed to schedule background refresh for %s", name)
+
+
+# NB: this catch-all path is declared AFTER the literal /refresh/auto and
+# /refresh/status routes above so FastAPI matches those first.
 @router.post("/refresh/{source}", response_model=RefreshResponse)
 async def refresh_source(
     source: str, _user: CurrentUser
@@ -183,3 +317,83 @@ def update_settings(
     session.commit()
     session.refresh(row)
     return SettingsRead(gold_price_per_gram_inr=row.gold_price_per_gram_inr)
+
+
+# ---- live market indices for the dashboard ticker bar ----
+
+
+class MarketIndex(BaseModel):
+    symbol: str
+    label: str
+    value: Decimal | None
+    change_pct: float | None
+    currency: str
+
+
+# Symbols sourced from Yahoo Finance.
+_TICKER_DEFS: list[tuple[str, str, str, str]] = [
+    # (display symbol, label, yfinance symbol, currency)
+    ("NIFTY", "NIFTY 50", "^NSEI", "INR"),
+    ("SENSEX", "SENSEX", "^BSESN", "INR"),
+    ("USDINR", "USD/INR", "INR=X", "INR"),
+    ("GOLD", "GOLD (USD/oz)", "GC=F", "USD"),
+    ("CRUDE", "CRUDE OIL", "CL=F", "USD"),
+]
+
+# Module-level TTL cache (single process; matches scheduler's pattern).
+_INDICES_CACHE: dict[str, object] = {"at": None, "data": None}
+_INDICES_TTL_SECONDS = 60
+
+
+def _fetch_index_quote(yf_symbol: str) -> tuple[Decimal | None, float | None]:
+    """Sync yfinance call for a single index. Returns (last_close, day_pct)."""
+    import yfinance as yf
+
+    try:
+        t = yf.Ticker(yf_symbol)
+        df = t.history(period="5d", auto_adjust=False)
+        if df is None or df.empty:
+            return None, None
+        last = float(df["Close"].iloc[-1])
+        prev = float(df["Close"].iloc[-2]) if len(df) >= 2 else last
+        pct = ((last - prev) / prev * 100.0) if prev else 0.0
+        return Decimal(str(round(last, 4))), round(pct, 2)
+    except Exception:  # noqa: BLE001
+        log.exception("failed to fetch %s", yf_symbol)
+        return None, None
+
+
+async def _fetch_all_indices() -> list[MarketIndex]:
+    loop = asyncio.get_running_loop()
+
+    async def one(symbol: str, label: str, yf_symbol: str, currency: str) -> MarketIndex:
+        value, pct = await loop.run_in_executor(None, _fetch_index_quote, yf_symbol)
+        return MarketIndex(
+            symbol=symbol, label=label, value=value, change_pct=pct, currency=currency
+        )
+
+    results = await asyncio.gather(*[one(*d) for d in _TICKER_DEFS])
+    return list(results)
+
+
+@router.get("/market/indices", response_model=list[MarketIndex])
+async def market_indices(_user: CurrentUser) -> list[MarketIndex]:
+    """Live-ish market indices for the dashboard ticker bar.
+
+    Cached for ``_INDICES_TTL_SECONDS`` to keep yfinance calls cheap and stay
+    well under any rate limits.
+    """
+    now = datetime.now(timezone.utc)
+    cached_at = _INDICES_CACHE.get("at")
+    cached_data = _INDICES_CACHE.get("data")
+    if (
+        isinstance(cached_at, datetime)
+        and isinstance(cached_data, list)
+        and (now - cached_at).total_seconds() < _INDICES_TTL_SECONDS
+    ):
+        return cached_data  # type: ignore[return-value]
+
+    data = await _fetch_all_indices()
+    _INDICES_CACHE["at"] = now
+    _INDICES_CACHE["data"] = data
+    return data

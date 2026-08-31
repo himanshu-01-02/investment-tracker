@@ -20,6 +20,8 @@ from app.models.base import utcnow
 from app.models.market import FxRate
 from app.models.system_setting import SystemSetting
 from app.services.prices import ProviderError, ProviderResult
+from app.services.prices.fx import fetch_usd_inr
+from app.services.prices.persist import persist_provider_result
 
 log = logging.getLogger(__name__)
 
@@ -39,9 +41,37 @@ def _fetch_gc_close() -> Decimal | None:
     return Decimal(str(float(last["Close"])))
 
 
-async def fetch_gold_spot(_client=None) -> ProviderResult:
-    """Refresh the global gold spot price (₹/g)."""
+async def _ensure_usdinr(client) -> None:
+    """Fetch + persist USDINR if no row exists yet.
+
+    Lets ``/admin/refresh/gold`` succeed on a fresh DB without requiring the
+    caller to invoke FX first.
+    """
     from app.core import db as db_module
+
+    with Session(db_module.engine) as s:
+        existing = s.exec(
+            select(FxRate).where(FxRate.pair == "USDINR").order_by(FxRate.as_of.desc())
+        ).first()
+        if existing is not None:
+            return
+
+    log.info("no USDINR row found — bootstrapping FX before gold conversion")
+    fx_result = await fetch_usd_inr(client)
+    with Session(db_module.engine) as s:
+        persist_provider_result(s, fx_result)
+
+
+async def fetch_gold_spot(client=None) -> ProviderResult:
+    """Refresh the global gold spot price (₹/g).
+
+    If no USDINR row exists yet, this transparently runs the FX provider
+    first so a freshly-bootstrapped instance can compute gold on the very
+    first refresh.
+    """
+    from app.core import db as db_module
+
+    await _ensure_usdinr(client)
 
     try:
         usd_per_oz = await asyncio.to_thread(_fetch_gc_close)
@@ -56,7 +86,7 @@ async def fetch_gold_spot(_client=None) -> ProviderResult:
         ).first()
         if fx is None:
             raise ProviderError(
-                "No USDINR rate in fx_rates yet — run the FX provider first"
+                "USDINR fetch failed; cannot convert gold spot to INR"
             )
         usdinr = Decimal(str(fx.rate))
         inr_per_gram = (usd_per_oz * usdinr) / GRAMS_PER_TROY_OZ
