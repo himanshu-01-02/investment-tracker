@@ -18,8 +18,9 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
       - run: pip install -e ".[dev,advisor]"
-      - run: ruff check .
       - run: pytest -q
+      - run: ruff check --output-format=github .
+        if: always()
 
   frontend:
     runs-on: ubuntu-latest
