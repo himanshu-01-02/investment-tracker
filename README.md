@@ -43,7 +43,7 @@ Self-hosted, multi-user portfolio tracker for Indian + US markets, with an LLM p
 
 ## Status
 
-Backend: 140+ pytest tests (in-memory SQLite, external APIs mocked). CI runs ruff, pytest, the TypeScript type-check and a production build on every push.
+Backend: 140+ pytest tests (in-memory SQLite, external APIs mocked). CI runs pytest, the TypeScript type-check and a production build on every push; ruff lint runs too (advisory while older migration files are cleaned up).
 
 **Roadmap**
 - RAG over market news and company filings (embeddings + vector search) to ground live stock suggestions
