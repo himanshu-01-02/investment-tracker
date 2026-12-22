@@ -36,6 +36,8 @@ services:
   backend:
     build:
       context: ./backend
+      # The default Dockerfile is the dev image (dev extras, --reload).
+      dockerfile: Dockerfile.prod
     restart: unless-stopped
     depends_on:
       db:
@@ -46,6 +48,8 @@ services:
       POSTGRES_HOST: db
       POSTGRES_PORT: 5432
       SCHEDULER_ENABLED: "true"
+      # Dockerfile.prod defaults to 8080 for Fly.io; Caddy and the healthcheck use 8000.
+      PORT: "8000"
       LOG_LEVEL: INFO
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/v1/health"]

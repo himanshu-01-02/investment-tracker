@@ -111,8 +111,10 @@ def commit_statement(
     # Idempotency: same file → reuse existing row, return its summary.
     # A *reverted* prior row is treated as absent (the user explicitly
     # cleared its transactions, so a re-upload should re-import). We delete
-    # the tombstone so the unique file_hash is free for a fresh row.
-    existing = session.exec(select(Import).where(Import.file_hash == file_hash)).first()
+    # the tombstone so the per-user unique file_hash is free for a fresh row.
+    existing = session.exec(
+        select(Import).where(Import.user_id == user_id, Import.file_hash == file_hash)
+    ).first()
     if existing is not None and existing.reverted_at is None:
         summary = ImportSummary.model_validate(existing.parsed_result or {
             "rows_processed": 0,

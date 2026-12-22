@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, Numeric
+from sqlalchemy import JSON, Numeric, UniqueConstraint
 from sqlmodel import Field
 
 from app.models.base import TimestampedBase
@@ -29,11 +29,14 @@ class Import(TimestampedBase, table=True):
     """Audit trail of every CAS / CSV / manual-bulk import. Hash provides idempotency."""
 
     __tablename__ = "imports"
+    __table_args__ = (
+        UniqueConstraint("user_id", "file_hash", name="uq_imports_user_file_hash"),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="users.id", index=True)
     source: str = Field(max_length=32, index=True)  # cas, zerodha_csv, vested_csv, manual
-    file_hash: str = Field(max_length=128, unique=True, index=True)
+    file_hash: str = Field(max_length=128, index=True)
     raw_path: str | None = Field(default=None, max_length=500)
     parsed_result: dict[str, Any] | None = Field(default=None, sa_type=JSON)
     reverted_at: datetime | None = Field(default=None)

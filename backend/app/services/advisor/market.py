@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -101,21 +102,39 @@ def _fetch_tavily(
     }
 
 
-def is_market_context_usable(ctx: dict[str, Any], max_age_hours: int) -> bool:
-    """True when the context has headlines and was fetched within max_age_hours."""
-    if not ctx.get("headlines"):
-        return False
-    ts = ctx.get("fetched_at")
-    if not isinstance(ts, str):
-        return False
+def _parse_published(value: Any) -> datetime | None:
+    """Parse a headline date. Tavily sends RFC 2822 (``Mon, 15 Jan 2024 ...``);
+    ISO 8601 is accepted too. Returns an aware UTC datetime, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
     try:
-        fetched = datetime.fromisoformat(ts)
+        dt = datetime.fromisoformat(value.strip())
     except ValueError:
-        return False
-    if fetched.tzinfo is None:
-        fetched = fetched.replace(tzinfo=UTC)
-    age = datetime.now(UTC) - fetched
-    return age.total_seconds() <= max_age_hours * 3600
+        try:
+            dt = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def is_market_context_usable(ctx: dict[str, Any], max_age_hours: int) -> bool:
+    """True when at least one headline was *published* within max_age_hours.
+
+    Headlines that are older, or have no parseable publish date, are dropped
+    from ``ctx["headlines"]`` in place, so the LLM only ever sees fresh news.
+    (``fetched_at`` is when we called the provider, which says nothing about
+    how old the news itself is.)
+    """
+    now = datetime.now(UTC)
+    fresh = []
+    for h in ctx.get("headlines") or []:
+        published = _parse_published(h.get("published_at"))
+        if published is not None and (now - published).total_seconds() <= max_age_hours * 3600:
+            fresh.append(h)
+    ctx["headlines"] = fresh
+    return bool(fresh)
 
 
 __all__ = ["fetch_market_context", "is_market_context_usable"]

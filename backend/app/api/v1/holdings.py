@@ -6,7 +6,7 @@ from app.models.account import Account
 from app.models.asset import Asset
 from app.models.transaction import Transaction
 from app.schemas.holding import HoldingRead, HoldingsResponse
-from app.services.analytics import latest_prices_by_asset
+from app.services.analytics import excluded_asset_ids, latest_prices_by_asset
 from app.services.holdings import compute_holdings
 
 router = APIRouter(prefix="/holdings", tags=["holdings"])
@@ -44,6 +44,7 @@ def get_holdings(
         for a in session.exec(select(Asset).where(Asset.id.in_(asset_ids))).all()  # type: ignore[union-attr]
     }
     prices = latest_prices_by_asset(session)
+    excluded_ids = excluded_asset_ids(session, user.id)  # type: ignore[arg-type]
 
     items: list[HoldingRead] = []
     for asset_id, h in results.items():
@@ -69,7 +70,7 @@ def get_holdings(
                 latest_price_native=p.close_native if p else None,
                 latest_price_as_of=p.as_of if p else None,
                 manual_price=bool(a.manual_price),
-                excluded_from_portfolio=bool(a.excluded_from_portfolio),
+                excluded_from_portfolio=asset_id in excluded_ids,
             )
         )
     items.sort(key=lambda i: i.asset_name.lower())

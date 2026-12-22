@@ -201,7 +201,9 @@ async def import_mfcentral(
     # untouched (do NOT revert prior snapshots in this case). A *reverted*
     # prior row is treated as absent so the user can re-upload after a
     # revert; we delete the tombstone first to free the unique file_hash.
-    existing = session.exec(select(Import).where(Import.file_hash == file_hash)).first()
+    existing = session.exec(
+        select(Import).where(Import.user_id == user.id, Import.file_hash == file_hash)
+    ).first()
     if existing is not None and existing.reverted_at is None:
         summary = (
             ImportSummary.model_validate(existing.parsed_result)
@@ -285,7 +287,9 @@ def import_mfcentral_manual(
     as_of_str = payload.as_of.isoformat() if payload.as_of else ""
     file_hash = sha256_hex(f"mfcentral-manual:{as_of_str}:{canonical}".encode())
 
-    existing = session.exec(select(Import).where(Import.file_hash == file_hash)).first()
+    existing = session.exec(
+        select(Import).where(Import.user_id == user.id, Import.file_hash == file_hash)
+    ).first()
     if existing is not None and existing.reverted_at is None:
         summary = (
             ImportSummary.model_validate(existing.parsed_result)
