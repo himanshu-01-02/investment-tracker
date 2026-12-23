@@ -66,6 +66,9 @@ cp .env.example .env
 # Optional: set FIRST_ADMIN_EMAIL + FIRST_ADMIN_PASSWORD to auto-create the
 # admin on first start. Leave both blank to instead create it via the
 # /register page in the UI.
+#
+# Optional: set ADVISOR_LLM_API_KEY to enable the advisor bot (see the
+# "Advisor bot" section in .env.example).
 
 docker compose up --build
 ```
@@ -80,7 +83,7 @@ the codebase or compose file.
 
 ## Production deployment
 
-For free-tier multi-user hosting on Fly.io (backend) + Neon (Postgres) + Vercel (frontend), see [DEPLOY.md](DEPLOY.md). For a single VM:
+For free-tier multi-user hosting on Render (backend) + Neon (Postgres) + Vercel (frontend), see [DEPLOY.md](DEPLOY.md). For a single VM:
 
 The production stack adds a Caddy reverse proxy that terminates TLS automatically (Let's Encrypt) and removes host-port exposure for the database, backend, and frontend.
 

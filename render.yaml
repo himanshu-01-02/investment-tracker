@@ -1,0 +1,74 @@
+# render.yaml — Render Blueprint for the FastAPI backend (free tier).
+#
+# Usage: Render dashboard → New → Blueprint → pick this repo. Render reads this
+# file, creates the service and prompts for every `sync: false` value below.
+# See DEPLOY.md for where each value comes from.
+#
+# Free-tier caveats:
+#   - The service sleeps after 15 min without traffic; the first request after
+#     that takes ~30-60 s. The scheduler (AMFI NAV / FX cron) only runs while
+#     it is awake — use the dashboard refresh buttons, or ping
+#     /api/v1/health every 10 min with a free uptime monitor to keep it warm.
+#   - The region cannot be changed after creation. Keep it next to your Neon
+#     database (Singapore ↔ Neon ap-southeast-1).
+
+services:
+  - type: web
+    name: investment-tracker-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./backend/Dockerfile.prod
+    dockerContext: ./backend
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    # Only redeploy when backend code changes (frontend lives on Vercel).
+    buildFilter:
+      paths:
+        - backend/**
+    envVars:
+      # uvicorn binds to $PORT (see Dockerfile.prod); pin it so Render and the
+      # container agree.
+      - key: PORT
+        value: "8080"
+      - key: LOG_LEVEL
+        value: INFO
+
+      # ----- Postgres (Neon) -----
+      - key: POSTGRES_USER
+        sync: false
+      - key: POSTGRES_PASSWORD
+        sync: false
+      - key: POSTGRES_DB
+        sync: false
+      - key: POSTGRES_HOST
+        sync: false
+      - key: POSTGRES_SSLMODE
+        value: require
+
+      # ----- Auth -----
+      # Render generates a random 256-bit value on first deploy.
+      - key: JWT_SECRET
+        generateValue: true
+      # Frontend (Vercel) and backend (Render) are cross-site, so the refresh
+      # cookie must be SameSite=None; Secure.
+      - key: AUTH_COOKIE_SAMESITE
+        value: none
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      # JSON list, no trailing slash, e.g. ["https://your-app.vercel.app"]
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+
+      # ----- Advisor bot (optional; leave the key blank to disable) -----
+      # Google Gemini via its OpenAI-compatible endpoint. Key from
+      # https://aistudio.google.com/apikey. For OpenAI, delete BASE_URL and
+      # set PROVIDER=openai, MODEL=gpt-4o-mini.
+      - key: ADVISOR_LLM_PROVIDER
+        value: openai-compatible
+      - key: ADVISOR_LLM_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
+      - key: ADVISOR_LLM_MODEL
+        value: gemini-2.5-flash
+      - key: ADVISOR_LLM_API_KEY
+        sync: false
