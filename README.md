@@ -1,30 +1,55 @@
 # Investment Tracker
 
-Self-hosted, Dockerized portfolio tracker for Indian + US markets.
+[![CI](https://github.com/himanshu-01-02/investment-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/himanshu-01-02/investment-tracker/actions/workflows/ci.yml)
 
-**Stack:** FastAPI (Python 3.12) · Postgres 16 · Next.js 15 (TypeScript + Tailwind + shadcn/ui-style components) · APScheduler.
+Self-hosted, multi-user portfolio tracker for Indian + US markets, with an LLM portfolio advisor.
 
-**Coverage**
+**Stack:** FastAPI (Python 3.12) · SQLModel + Alembic · Postgres 16 · Next.js 15 / React 19 (TypeScript + Tailwind) · APScheduler · Docker + Caddy.
 
-- Zerodha stocks/ETFs/GOLDBEES (CSV import)
-- External MFs (manual entry; CAS PDF import is on the roadmap)
-- PPF deposits + interest credits
-- Physical gold (form, grams, purity, GST, making charges)
-- REITs and Indian ETFs
-- Vested US holdings (CSV import)
-- Multi-currency: INR base, USD positions normalized via FX
-- FIFO realized P&L, dividend tracking, money-weighted XIRR
-- Allocation by asset class, per-asset XIRR
-- STCG/LTCG capital gains by Indian financial year
+## Features
+
+**Portfolio and analytics**
+- FIFO engine for BUY / SIP / SELL / BONUS / SPLIT / DIVIDEND / INTEREST, with realized P&L per lot (all money in `Decimal`)
+- Portfolio-wide and per-asset XIRR, allocation by asset class or account
+- STCG/LTCG capital-gains split by Indian financial year (gain totals only; no tax rates applied)
 - Goals with progress tracking and asset-class filters
-- Background AMFI NAV + USD/INR FX refresh (cron, IST)
-- Manual-import reminders (any account untouched for >15 days surfaces a banner)
+- PPF ledger (deposits + interest credits) and physical gold (grams, purity, GST, making charges)
+- Multi-currency: INR base, USD holdings converted at the latest USD/INR rate
+- Per-user "exclude from portfolio" for delisted or mispriced assets
+
+**Imports** (idempotent per user via SHA-256 of the file, with per-row dedupe and one-click revert)
+- Zerodha tradebook CSV, Vested CSV
+- CAMS/KFintech detailed CAS PDF (password-protected supported), via `casparser`
+- MF Central summary PDF (snapshot replace), plus manual MF entry with AMFI scheme matching
+- Reminder banner for any account not imported in 15+ days
+
+**Prices** (APScheduler, Asia/Kolkata; retries with exponential backoff; stale sources refresh on dashboard load)
+- NSE/BSE/US equities via yfinance every 30 min in market hours
+- AMFI mutual-fund NAVs daily, USD/INR hourly (frankfurter.app, yfinance fallback), gold hourly
+- Live index ticker (Nifty, Sensex, USD/INR, gold, crude) with a 60 s cache
+
+**Auth and security**
+- 15-minute JWT access tokens; 30-day refresh tokens in an httpOnly cookie, stored hashed, rotated on every use, with reuse detection that revokes all of the user's sessions
+- Argon2 password hashing, account lockout after 5 failed logins, IP rate limiting on auth routes
+- Google sign-in (ID token verified server-side; links to an existing account only when Google has verified the email)
+- Per-user data isolation; admin-only changes to shared data (asset catalog, stored prices, provider refreshes)
+- Security headers (HSTS, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy)
+
+**LLM advisor** (optional; any OpenAI-compatible provider)
+- Four intents: review weak holdings, allocation advice, market movers, ideas to watch
+- Portfolio context computed in Python from the database (no PII), so the model never has to invent numbers
+- Guardrail system prompt, JSON output validated with Pydantic (one repair retry), per-user daily quota
+- Market intents use Tavily news; only headlines published within the freshness window are passed to the model, otherwise it refuses
 
 ## Status
 
-Phases 1–7 (Foundation, Domain CRUD, Importers, Price feeds, Analytics, Goals/Tax, Production deployment) are implemented. Backend has 38 passing tests; frontend type-checks clean.
+Backend: 140+ pytest tests (in-memory SQLite, external APIs mocked). CI runs pytest, the TypeScript type-check and a production build on every push; ruff lint runs too (advisory while older migration files are cleaned up).
 
-Roadmap items intentionally out of scope today (and easy to add later): yfinance ticker prices, CAS PDF parsing, Telegram/email alert delivery, nightly pg_dump backups, brute-force lockout.
+**Roadmap**
+- RAG over market news and company filings (embeddings + vector search) to ground live stock suggestions
+- Historical FX for USD cash flows (more accurate XIRR on US holdings)
+- Domestic gold price feed, PPF interest calculation
+- Telegram/email delivery for goal alerts, nightly `pg_dump` backups
 
 ## Quick start (local dev)
 
@@ -54,6 +79,8 @@ the codebase or compose file.
 - Postgres: `localhost:5432`
 
 ## Production deployment
+
+For free-tier multi-user hosting on Fly.io (backend) + Neon (Postgres) + Vercel (frontend), see [DEPLOY.md](DEPLOY.md). For a single VM:
 
 The production stack adds a Caddy reverse proxy that terminates TLS automatically (Let's Encrypt) and removes host-port exposure for the database, backend, and frontend.
 
@@ -98,9 +125,10 @@ Both can also be triggered manually from the dashboard ("Refresh AMFI NAVs" / "R
 
 ```
 backend/                        FastAPI app, SQLModel models, Alembic migrations,
-                                services (FIFO, analytics, tax, prices, scheduler),
-                                importers (Zerodha, Vested), tests
-frontend/                       Next.js 15 App Router, Tailwind, shadcn/ui-style components
+                                services (FIFO, analytics, tax, prices, scheduler, advisor),
+                                importers (Zerodha, Vested, CAS, MF Central), tests
+frontend/                       Next.js 15 App Router, Tailwind
+.github/workflows/ci.yml        CI: ruff, pytest, type-check, production build
 docker-compose.yml              Dev stack (postgres + backend + frontend with bind mounts)
 docker-compose.prod.yml         Prod stack (immutable images + Caddy reverse proxy + TLS)
 docker-compose.cloudflared.yml  Optional overlay to route ingress via Cloudflare Tunnel

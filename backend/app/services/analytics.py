@@ -29,6 +29,7 @@ from app.models.market import FxRate, Price
 from app.models.ppf import PpfEntry
 from app.models.system_setting import SystemSetting
 from app.models.transaction import Transaction
+from app.models.user_asset_exclusion import UserAssetExclusion
 from app.models.user_settings import UserSettings
 from app.services.holdings import HoldingResult, compute_holdings
 
@@ -36,6 +37,15 @@ ZERO = Decimal(0)
 
 
 # -------- helpers --------
+
+def excluded_asset_ids(session: Session, user_id: int) -> set[int]:
+    """Asset ids this user has excluded from portfolio aggregates."""
+    return set(
+        session.exec(
+            select(UserAssetExclusion.asset_id).where(UserAssetExclusion.user_id == user_id)
+        ).all()
+    )
+
 
 def _user_tx_stmt(user_id: int):
     """Base SELECT for transactions belonging to the given user (via Account.user_id)."""
@@ -94,7 +104,7 @@ def enrich_holdings(
 ) -> tuple[list[EnrichedHolding], Decimal | None]:
     """Compute holdings and stitch on latest prices + FX. Returns (list, fx_inr).
 
-    Assets with ``excluded_from_portfolio=True`` are filtered out entirely so
+    Assets the user has excluded from the portfolio are filtered out entirely so
     they do not pollute portfolio aggregates (summary, allocation, XIRR).
     The Holdings page calls ``compute_holdings`` directly and is not affected.
     """
@@ -113,11 +123,12 @@ def enrich_holdings(
     }
     prices = latest_prices_by_asset(session)
     fx_inr = latest_fx_inr(session)
+    excluded_ids = excluded_asset_ids(session, user_id)
 
     out: list[EnrichedHolding] = []
     for asset_id, h in holdings.items():
         a = assets.get(asset_id)
-        if a is None or a.excluded_from_portfolio:
+        if a is None or asset_id in excluded_ids:
             continue
         price_row = prices.get(asset_id)
         last_price = price_row.close_native if price_row else None
@@ -326,10 +337,7 @@ def compute_summary(session: Session, *, user_id: int) -> PortfolioSummary:
 
     # XIRR: combine all transactions as cashflows + final value as terminal inflow today.
     # Exclude transactions on assets the user has marked excluded_from_portfolio.
-    excluded_ids = {
-        a.id for a in session.exec(select(Asset).where(Asset.excluded_from_portfolio)).all()
-        if a.id is not None
-    }
+    excluded_ids = excluded_asset_ids(session, user_id)
     txs = [
         t for t in session.exec(_user_tx_stmt(user_id)).all()
         if t.asset_id not in excluded_ids
@@ -436,10 +444,7 @@ def compute_allocation(
         for a in session.exec(select(Account).where(Account.user_id == user_id)).all()
         if a.id
     }
-    excluded_ids = {
-        a.id for a in session.exec(select(Asset).where(Asset.excluded_from_portfolio)).all()
-        if a.id is not None
-    }
+    excluded_ids = excluded_asset_ids(session, user_id)
     by_account: dict[int, Decimal] = defaultdict(Decimal)
     txs = list(session.exec(_user_tx_stmt(user_id)).all())
     by_acc_txs: dict[int, list[Transaction]] = defaultdict(list)
@@ -497,10 +502,7 @@ def compute_allocation(
 def compute_per_asset_xirr(session: Session, *, user_id: int) -> dict[int, Decimal | None]:
     fx_inr = latest_fx_inr(session)
     prices = latest_prices_by_asset(session)
-    excluded_ids = {
-        a.id for a in session.exec(select(Asset).where(Asset.excluded_from_portfolio)).all()
-        if a.id is not None
-    }
+    excluded_ids = excluded_asset_ids(session, user_id)
     asset_currency = {a.id: a.currency for a in session.exec(select(Asset)).all() if a.id}
     by_asset: dict[int, list[Transaction]] = defaultdict(list)
     for t in session.exec(_user_tx_stmt(user_id)).all():

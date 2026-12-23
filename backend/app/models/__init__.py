@@ -12,6 +12,7 @@ from app.models.snapshot import HoldingsSnapshot, Import
 from app.models.system_setting import SystemSetting
 from app.models.transaction import Transaction
 from app.models.user import User
+from app.models.user_asset_exclusion import UserAssetExclusion
 from app.models.user_settings import UserSettings
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "RefreshToken",
     "SystemSetting",
     "Transaction",
+    "UserAssetExclusion",
     "User",
     "UserSettings",
 ]

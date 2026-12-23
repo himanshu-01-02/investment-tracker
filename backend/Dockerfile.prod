@@ -21,13 +21,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml ./
-# Production extras only — skip [dev] to save ~120 MB.
-RUN pip install --upgrade pip && pip install -e "."
+# Production extras only — skip [dev] to save ~120 MB. [advisor] pulls in the
+# OpenAI SDK; without it the advisor endpoints return 503.
+RUN pip install --upgrade pip && pip install -e ".[advisor]"
 
 # Drop build deps to shrink the final image.
 RUN apt-get purge -y --auto-remove build-essential libpq-dev
 
 COPY . .
+
+# Run as an unprivileged user.
+RUN useradd --create-home --uid 10001 app && chown -R app /app
+USER app
 
 # Fly.io routes :8080 → the container; uvicorn binds there.
 ENV PORT=8080

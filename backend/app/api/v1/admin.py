@@ -11,7 +11,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 from sqlmodel import select
 
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import AdminUser, CurrentUser, SessionDep
 from app.core.config import get_settings
 from app.models.asset import Asset
 from app.models.market import FxRate, Price
@@ -189,7 +189,7 @@ def _schedule_refresh(name: str, loop: asyncio.AbstractEventLoop) -> None:
 # /refresh/status routes above so FastAPI matches those first.
 @router.post("/refresh/{source}", response_model=RefreshResponse)
 async def refresh_source(
-    source: str, _user: CurrentUser
+    source: str, _admin: AdminUser
 ) -> RefreshResponse:
     if source not in PROVIDERS:
         raise HTTPException(
@@ -235,7 +235,7 @@ def latest_fx(session: SessionDep, _user: CurrentUser) -> list[LatestFx]:
 
 @router.post("/prices/manual", response_model=ManualPriceResponse, status_code=201)
 def set_manual_price(
-    body: ManualPriceRequest, session: SessionDep, _user: CurrentUser
+    body: ManualPriceRequest, session: SessionDep, _admin: AdminUser
 ) -> ManualPriceResponse:
     """Set or override the latest price for one asset (e.g. illiquid stocks Yahoo lacks).
 
@@ -268,7 +268,7 @@ def set_manual_price(
 
 @router.delete("/prices/manual/{asset_id}", status_code=204)
 def clear_manual_price(
-    asset_id: int, session: SessionDep, _user: CurrentUser
+    asset_id: int, session: SessionDep, _admin: AdminUser
 ) -> None:
     """Re-enable yfinance auto-refresh for an asset previously overridden manually.
 

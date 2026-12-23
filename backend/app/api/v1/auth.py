@@ -178,8 +178,15 @@ def google_login(
     user = session.exec(select(User).where(User.google_sub == google_sub)).first()
     if user is None:
         # Link to an existing account with the same email, else create one.
+        # Linking is only safe when Google has verified the address; otherwise
+        # anyone could claim an existing account by its email.
         user = session.exec(select(User).where(User.email == email)).first()
         if user is not None:
+            if not email_verified:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An account with this email exists. Sign in with your password.",
+                )
             user.google_sub = google_sub
         else:
             settings = get_settings()
