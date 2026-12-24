@@ -33,7 +33,15 @@ def _norm(s: str) -> str:
 
 def _parse_date(s: str) -> date:
     s = s.strip()
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+    for fmt in (
+        "%Y-%m-%d",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+        "%d-%b-%Y",  # Console reports: 15-Jan-2024
+        "%d %b %Y",
+    ):
         try:
             return datetime.strptime(s, fmt).date()
         except ValueError:

@@ -286,6 +286,7 @@ export type ImportSummary = {
   assets_created: number;
   transactions_created: number;
   transactions_skipped: number;
+  warnings?: string[];
 };
 export type ImportResult = {
   id: number;
@@ -601,6 +602,8 @@ export const api = {
   // Imports
   importZerodha: (account_id: number, file: File) =>
     uploadFile<ImportResult>(`/imports/zerodha?account_id=${account_id}`, file),
+  importZerodhaDividends: (account_id: number, file: File) =>
+    uploadFile<ImportResult>(`/imports/zerodha/dividends?account_id=${account_id}`, file),
   importVested: (account_id: number, file: File) =>
     uploadFile<ImportResult>(`/imports/vested?account_id=${account_id}`, file),
   importCas: async (password: string, file: File) => {

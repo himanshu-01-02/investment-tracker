@@ -25,6 +25,7 @@ from app.services.importers.mfcentral import SOURCE as MFCENTRAL_SOURCE
 from app.services.importers.mfcentral import build_manual_statement, parse_mfcentral_pdf
 from app.services.importers.vested import parse_vested_trades
 from app.services.importers.zerodha import parse_zerodha_tradebook
+from app.services.importers.zerodha_dividends import parse_zerodha_dividends
 from app.services.importers import sha256_hex
 
 router = APIRouter(prefix="/imports", tags=["imports"])
@@ -64,6 +65,35 @@ async def import_zerodha(
     data = await _read_upload(file)
     try:
         stmt = parse_zerodha_tradebook(data)
+    except ParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return commit_statement(
+        session,
+        account_id=account_id,
+        user_id=user.id,
+        file_hash=sha256_hex(data),
+        raw_path=None,
+        statement=stmt,
+    )
+
+
+@router.post(
+    "/zerodha/dividends",
+    response_model=ImportResultRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_zerodha_dividends(
+    session: SessionDep,
+    user: CurrentUser,
+    account_id: int = Query(..., description="Target Zerodha account"),
+    file: UploadFile = File(
+        ..., description="Zerodha Console Tax P&L (XLSX) or dividend report (CSV)"
+    ),
+) -> ImportResultRead:
+    ensure_owned_account(session, user.id, account_id)
+    data = await _read_upload(file)
+    try:
+        stmt = parse_zerodha_dividends(data)
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return commit_statement(

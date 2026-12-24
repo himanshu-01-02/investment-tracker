@@ -16,7 +16,7 @@ import {
   type RemindersResponse,
 } from "@/lib/api";
 
-type ImporterKind = "zerodha" | "vested" | "cas" | "mfcentral";
+type ImporterKind = "zerodha" | "zerodha_dividends" | "vested" | "cas" | "mfcentral";
 
 const PDF_KINDS = new Set<ImporterKind>(["cas", "mfcentral"]);
 
@@ -24,15 +24,22 @@ function isPdfKind(k: ImporterKind): boolean {
   return PDF_KINDS.has(k);
 }
 
+const KIND_ACCEPT: Partial<Record<ImporterKind, string>> = {
+  zerodha_dividends:
+    ".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+
 const KIND_LABELS: Record<ImporterKind, string> = {
   zerodha: "Zerodha tradebook (CSV)",
-  vested: "Vested trades (CSV)",
+  zerodha_dividends: "Zerodha dividends (Tax P&L XLSX or CSV)",
+  vested: "Vested trades & dividends (CSV)",
   cas: "CAMS / KFin Detailed CAS (PDF, full history)",
   mfcentral: "MF Central CAS Summary (PDF, SoA snapshot)",
 };
 
 const KIND_BROKER_TYPES: Record<ImporterKind, Account["broker_type"][]> = {
   zerodha: ["zerodha_demat", "zerodha_coin"],
+  zerodha_dividends: ["zerodha_demat"],
   vested: ["vested"],
   cas: [],
   mfcentral: [],
@@ -41,8 +48,10 @@ const KIND_BROKER_TYPES: Record<ImporterKind, Account["broker_type"][]> = {
 const KIND_HELP: Record<ImporterKind, string> = {
   zerodha:
     "Export from Kite Console → Reports → Tradebook → CSV. Idempotent: safe to re-upload.",
+  zerodha_dividends:
+    "Kite Console → Reports → Tax P&L → pick the financial year → Download (XLSX). The Equity Dividends sheet is imported; amounts are before TDS. Upload one file per year; safe to re-upload.",
   vested:
-    "Export trades CSV from the Vested web app. Idempotent on Trade ID.",
+    "Export trades CSV from the Vested web app. Buy/Sell rows and Dividend rows are imported; dividend-tax rows are skipped. Idempotent on Trade ID.",
   cas:
     "CAMS / KFintech Detailed CAS PDF (password usually your PAN). Contains full transaction history; safe to re-upload — dedupes per row.",
   mfcentral:
@@ -116,7 +125,13 @@ export default function ImportsPage() {
     }
     const file = fileRef.current?.files?.[0];
     if (!file) {
-      setError(isPdfKind(kind) ? "Choose a PDF to upload." : "Choose a CSV file to upload.");
+      setError(
+        isPdfKind(kind)
+          ? "Choose a PDF to upload."
+          : kind === "zerodha_dividends"
+            ? "Choose an XLSX or CSV file to upload."
+            : "Choose a CSV file to upload.",
+      );
       return;
     }
     setSubmitting(true);
@@ -124,6 +139,8 @@ export default function ImportsPage() {
       let result: ImportResult;
       if (kind === "zerodha") {
         result = await api.importZerodha(accountId as number, file);
+      } else if (kind === "zerodha_dividends") {
+        result = await api.importZerodhaDividends(accountId as number, file);
       } else if (kind === "vested") {
         result = await api.importVested(accountId as number, file);
       } else if (kind === "mfcentral") {
@@ -242,7 +259,9 @@ export default function ImportsPage() {
               <input
                 ref={fileRef}
                 type="file"
-                accept={isPdfKind(kind) ? ".pdf,application/pdf" : ".csv,text/csv"}
+                accept={
+                  isPdfKind(kind) ? ".pdf,application/pdf" : (KIND_ACCEPT[kind] ?? ".csv,text/csv")
+                }
                 className="block w-full text-sm file:mr-3 file:rounded-md file:border-0 file:bg-primary file:px-3 file:py-2 file:text-sm file:text-primary-foreground hover:file:bg-primary/90"
               />
             </div>
@@ -264,6 +283,13 @@ export default function ImportsPage() {
                   </span>
                 )}
               </p>
+            )}
+            {lastResult && !lastResult.duplicate && (lastResult.summary.warnings?.length ?? 0) > 0 && (
+              <ul className="md:col-span-3 list-disc pl-5 text-xs text-muted-foreground">
+                {lastResult.summary.warnings!.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
             )}
           </CardContent>
           <div className="px-6 pb-6">

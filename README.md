@@ -18,7 +18,7 @@ Self-hosted, multi-user portfolio tracker for Indian + US markets, with an LLM p
 - Per-user "exclude from portfolio" for delisted or mispriced assets
 
 **Imports** (idempotent per user via SHA-256 of the file, with per-row dedupe and one-click revert)
-- Zerodha tradebook CSV, Vested CSV
+- Zerodha tradebook CSV, Zerodha dividends (Console Tax P&L XLSX or CSV), Vested CSV (trades + dividends)
 - CAMS/KFintech detailed CAS PDF (password-protected supported), via `casparser`
 - MF Central summary PDF (snapshot replace), plus manual MF entry with AMFI scheme matching
 - Reminder banner for any account not imported in 15+ days
