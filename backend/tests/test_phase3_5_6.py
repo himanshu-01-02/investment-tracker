@@ -36,6 +36,24 @@ def test_amfi_parse_extracts_growth_isins() -> None:
     assert r0.as_of == date(2024, 1, 15)
 
 
+# Current NAVAll layout: plan and option split into their own columns.
+SAMPLE_NAV_TXT_V2 = """\
+Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date
+
+Open Ended Schemes(Equity Scheme - Mid Cap Fund)
+118989;INF179K01XQ0;-;HDFC Mid Cap Fund;Direct Plan;Growth Option;233.24;23-Dec-2026
+118988;-;INF179K01XP2;HDFC Mid Cap Fund;Direct Plan;IDCW Option;82.819;23-Dec-2026
+"""
+
+
+def test_amfi_parse_handles_plan_option_columns() -> None:
+    rows = {r.isin: r for r in parse_amfi_navs(SAMPLE_NAV_TXT_V2)}
+    assert set(rows) == {"INF179K01XQ0", "INF179K01XP2"}  # "-" is not an ISIN
+    assert rows["INF179K01XQ0"].close_native == Decimal("233.24")
+    assert rows["INF179K01XQ0"].as_of == date(2026, 12, 23)
+    assert rows["INF179K01XQ0"].ticker == "118989"
+
+
 def test_amfi_parse_skips_header_and_garbage() -> None:
     bad = "garbage line with no semicolons\nfoo;bar;baz\n"
     assert parse_amfi_navs(bad) == []

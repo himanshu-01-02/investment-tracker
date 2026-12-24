@@ -316,21 +316,6 @@ export type RemindersResponse = {
   threshold_days: number;
   overdue: OverdueAccount[];
 };
-export type MfcentralManualEntry = {
-  folio: string;
-  scheme: string;
-  invested: string; // decimals as strings to preserve precision
-  units: string;
-  nav: string;
-  nav_date: string; // YYYY-MM-DD
-  isin?: string | null;
-  scheme_code?: string | null;
-};
-export type MfcentralManualRequest = {
-  as_of?: string; // YYYY-MM-DD
-  entries: MfcentralManualEntry[];
-};
-
 // ----- Phase 5/6 analytics, tax, goals -----
 
 export type PortfolioSummary = {
@@ -639,44 +624,7 @@ export const api = {
       decLoading();
     }
   },
-  importMfcentral: async (password: string, file: File) => {
-    incLoading();
-    try {
-      const headers = new Headers();
-      const token = getToken();
-      if (token) headers.set("Authorization", `Bearer ${token}`);
-      const fd = new FormData();
-      if (password) {
-        fd.append("password", password);
-      }
-      fd.append("file", file);
-      const resp = await fetch(`${API_BASE_URL}/api/v1/imports/mfcentral`, {
-        method: "POST",
-        headers,
-        body: fd,
-        credentials: "include",
-      });
-      const contentType = resp.headers.get("Content-Type") || "";
-      const body = contentType.includes("application/json") ? await resp.json() : await resp.text();
-      if (!resp.ok) {
-        const detail =
-          typeof body === "object" && body !== null && "detail" in body
-            ? (body as { detail: unknown }).detail
-            : body;
-        const message =
-          typeof detail === "string" ? detail : `Upload failed with status ${resp.status}`;
-        throw new ApiError(resp.status, message, detail);
-      }
-      return body as ImportResult;
-    } finally {
-      decLoading();
-    }
-  },
-  importMfcentralManual: (payload: MfcentralManualRequest) =>
-    request<ImportResult>("/imports/mfcentral/manual", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+  importMfcentral: (file: File) => uploadFile<ImportResult>("/imports/mfcentral", file),
   listImports: () => request<ImportListItem[]>("/imports"),
   revertImport: (id: number) =>
     request<ImportListItem>(`/imports/${id}/revert`, { method: "POST" }),

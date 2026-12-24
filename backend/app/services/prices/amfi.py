@@ -33,13 +33,22 @@ def parse_amfi_navs(text: str) -> list[PriceRow]:
         if not line or ";" not in line:
             continue
         parts = line.split(";")
-        # Data rows have 6 columns; metadata/header rows typically have fewer.
-        if len(parts) < 6:
+        # Data rows have 6 columns (code;isin;isin;name;nav;date) or, since
+        # AMFI split out plan/option, 8 (code;isin;isin;name;plan;option;nav;date).
+        # Metadata/header rows have fewer.
+        if len(parts) >= 8:
+            scheme_code, isin_growth, isin_reinv = parts[:3]
+            nav_str, date_str = parts[6], parts[7]
+        elif len(parts) >= 6:
+            scheme_code, isin_growth, isin_reinv, _name, nav_str, date_str = parts[:6]
+        else:
             continue
-        scheme_code, isin_growth, isin_reinv, _name, nav_str, date_str = parts[:6]
         if not scheme_code.strip().isdigit():
             continue  # skip the column-header line
-        isin = (isin_growth.strip() or isin_reinv.strip()) or None
+        # AMFI writes "-" for a missing ISIN.
+        isin = next(
+            (i.strip() for i in (isin_growth, isin_reinv) if i.strip() not in ("", "-")), None
+        )
         if not isin:
             continue
         try:

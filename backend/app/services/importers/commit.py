@@ -4,19 +4,31 @@ Idempotency strategy:
 - A SHA-256 of the raw file content is unique on `imports.file_hash` — so the
   same file uploaded twice yields a 409 at the route layer.
 - Each transaction has a stable `external_ref` keyed on broker trade-id (or a
-  composite fallback). If a duplicate slips past the file-level check we let
-  the unique constraint `(account_id, external_ref)` raise IntegrityError per
-  row and just count it as "skipped".
+  composite fallback). A row whose ref already exists in *any* of the user's
+  accounts is skipped, so overlapping exports and the same file imported into
+  two accounts never double count.
+- Cross-statement duplicates: the same purchase often appears in two
+  statements with different refs (a Coin SIP is in both the Coin tradebook and
+  the MF Central CAS). A row is skipped when a transaction from a *different*
+  source (ref prefix, or a manual entry) already exists for the same asset and
+  direction, with the same units — or amount, for dividends — within
+  ``DUPLICATE_WINDOW_DAYS``. Same-source rows are never fuzzy-matched: two
+  identical same-day orders on one broker are both real.
 
-Two ingest modes:
+Ingest modes:
 - Single-account (CSV importers): caller passes ``account_id`` and
   ``statement.accounts`` is empty.
-- Multi-account (CAS importer): caller passes ``account_id=None`` and
+- Multi-account (CAS / MF Central): caller passes ``account_id=None`` and
   ``statement.accounts`` is populated. Each ParsedAccount is matched against
   an existing user-owned Account or created.
+- Mixed (Zerodha tradebook with MF rows): both are given; transactions with
+  an ``account_key`` go to that parsed account, the rest to ``account_id``.
 """
 
 from __future__ import annotations
+
+from collections import defaultdict
+from decimal import Decimal
 
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -24,6 +36,7 @@ from sqlmodel import Session, select
 from app.models.account import Account
 from app.models.asset import Asset
 from app.models.base import utcnow
+from app.models.enums import TransactionType
 from app.models.snapshot import Import
 from app.models.transaction import Transaction
 from app.schemas.imports import ImportResultRead
@@ -32,7 +45,37 @@ from app.services.importers import (
     ParsedAccount,
     ParsedAsset,
     ParsedStatement,
+    ParsedTransaction,
 )
+
+DUPLICATE_WINDOW_DAYS = 3  # allotment / NAV date can trail the order date
+_UNIT_TOLERANCE = Decimal("0.001")  # statements print MF units to 3 decimals
+_AMOUNT_TOLERANCE = Decimal("0.01")
+# Transaction types that describe the same real-world event.
+_DIRECTION = {
+    TransactionType.BUY: "in",
+    TransactionType.SIP: "in",
+    TransactionType.SELL: "out",
+    TransactionType.DIVIDEND: "cash",
+    TransactionType.INTEREST: "cash",
+    TransactionType.BONUS: "bonus",
+    TransactionType.SPLIT: "split",
+}
+
+
+def _source(external_ref: str | None) -> str | None:
+    """"zerodha:trade:123" -> "zerodha"; manual entries have no ref."""
+    return external_ref.split(":", 1)[0] if external_ref else None
+
+
+def _same_event(existing: Transaction, new: ParsedTransaction) -> bool:
+    if _DIRECTION.get(existing.type) != _DIRECTION.get(new.type):
+        return False
+    if abs((existing.trade_date - new.trade_date).days) > DUPLICATE_WINDOW_DAYS:
+        return False
+    if _DIRECTION.get(new.type) == "cash":
+        return abs(existing.amount_native - new.amount_native) <= _AMOUNT_TOLERANCE
+    return abs(existing.qty - new.qty) <= _UNIT_TOLERANCE
 
 
 def _resolve_or_create_asset(session: Session, p: ParsedAsset) -> tuple[Asset, bool]:
@@ -96,14 +139,13 @@ def commit_statement(
     statement: ParsedStatement,
 ) -> ImportResultRead:
     multi_account = bool(statement.accounts)
-    if multi_account and account_id is not None:
-        raise ValueError("Multi-account statement: do not pass account_id")
     if not multi_account and account_id is None:
         raise ValueError("Single-account statement: account_id is required")
 
-    # In single-account mode validate up front so unowned/missing accounts
+    # Validate the default account up front so unowned/missing accounts
     # still produce a clean error before we create the Import row.
-    if not multi_account:
+    target: Account | None = None
+    if account_id is not None:
         target = session.get(Account, account_id)
         if target is None:
             raise ValueError(f"Account {account_id} not found")
@@ -166,33 +208,65 @@ def commit_statement(
         asset_id_by_key[key] = asset.id  # type: ignore[assignment]
         assets_created += int(created)
 
+    # ---- existing transactions, for duplicate checks ----
+    # Everything the user already holds in the assets this statement touches,
+    # across all of their accounts (one query instead of one per row).
+    user_account_ids = session.exec(select(Account.id).where(Account.user_id == user_id)).all()
+    known_refs: set[str] = set()
+    existing_by_asset: dict[int, list[Transaction]] = defaultdict(list)
+    if user_account_ids and asset_id_by_key:
+        for t in session.exec(
+            select(Transaction).where(
+                Transaction.account_id.in_(user_account_ids),  # type: ignore[attr-defined]
+                Transaction.asset_id.in_(set(asset_id_by_key.values())),  # type: ignore[attr-defined]
+            )
+        ).all():
+            if t.external_ref:
+                known_refs.add(t.external_ref)
+            existing_by_asset[t.asset_id].append(t)
+    matched_ids: set[int] = set()  # each existing row can absorb one duplicate
+
     # ---- transactions ----
     tx_created = 0
     tx_skipped = 0
+    cross_source_dupes = 0
     touched_account_ids: set[int] = set()
     for ptx in statement.transactions:
         asset_id = asset_id_by_key[ptx.asset_key]
-        if multi_account:
-            if ptx.account_key is None or ptx.account_key not in account_id_by_key:
-                # Parser bug: every txn must point at a parsed account.
+        if ptx.account_key is not None:
+            if ptx.account_key not in account_id_by_key:
+                # Parser bug: the txn points at an account it didn't declare.
                 tx_skipped += 1
                 continue
             tx_account_id = account_id_by_key[ptx.account_key]
+        elif account_id is not None:
+            tx_account_id = account_id
         else:
-            tx_account_id = account_id  # type: ignore[assignment]
+            # Parser bug: multi-account txn without an account_key.
+            tx_skipped += 1
+            continue
 
-        # Detect existing row by (account_id, external_ref) to skip — this is
-        # cheaper than letting the DB raise + rolling back per row.
-        if ptx.external_ref:
-            existing_tx = session.exec(
-                select(Transaction).where(
-                    Transaction.account_id == tx_account_id,
-                    Transaction.external_ref == ptx.external_ref,
-                )
-            ).first()
-            if existing_tx is not None:
-                tx_skipped += 1
-                continue
+        # Same ref anywhere in the user's accounts → already imported.
+        if ptx.external_ref and ptx.external_ref in known_refs:
+            tx_skipped += 1
+            continue
+        # Same event already recorded from another statement / by hand.
+        new_source = _source(ptx.external_ref)
+        twin = next(
+            (
+                t
+                for t in existing_by_asset[asset_id]
+                if t.id not in matched_ids
+                and _source(t.external_ref) != new_source
+                and _same_event(t, ptx)
+            ),
+            None,
+        )
+        if twin is not None:
+            matched_ids.add(twin.id)  # type: ignore[arg-type]
+            tx_skipped += 1
+            cross_source_dupes += 1
+            continue
         tx = Transaction(
             account_id=tx_account_id,
             asset_id=asset_id,
@@ -219,7 +293,16 @@ def commit_statement(
             continue
         tx_created += 1
         touched_account_ids.add(tx_account_id)
+        if ptx.external_ref:
+            known_refs.add(ptx.external_ref)
 
+    warnings = list(statement.warnings)
+    if cross_source_dupes:
+        warnings.append(
+            f"Skipped {cross_source_dupes} row(s) already recorded from another statement "
+            f"or by hand (same holding, units/amount, and date within "
+            f"{DUPLICATE_WINDOW_DAYS} days)."
+        )
     summary = ImportSummary(
         rows_processed=len(statement.transactions),
         assets_created=assets_created,
@@ -227,20 +310,20 @@ def commit_statement(
         transactions_skipped=tx_skipped,
         accounts_created=accounts_created,
         accounts_matched=accounts_matched,
-        warnings=list(statement.warnings),
+        warnings=warnings,
     )
     imp.parsed_result = summary.model_dump()
 
-    # Update last_imported_at on every account that received a transaction.
-    if multi_account:
-        for aid in touched_account_ids:
-            acc = session.get(Account, aid)
-            if acc is not None:
-                acc.last_imported_at = utcnow()
-                session.add(acc)
-    else:
-        target.last_imported_at = utcnow()
-        session.add(target)
+    # Update last_imported_at on every account that received a transaction,
+    # plus the explicitly chosen account (an import with nothing new still
+    # counts as "up to date" for the reminder banner).
+    if target is not None and target.id is not None:
+        touched_account_ids.add(target.id)
+    for aid in touched_account_ids:
+        acc = session.get(Account, aid)
+        if acc is not None:
+            acc.last_imported_at = utcnow()
+            session.add(acc)
 
     session.add(imp)
     session.commit()

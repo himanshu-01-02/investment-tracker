@@ -14,15 +14,13 @@ from app.models.transaction import Transaction
 from app.schemas.imports import (
     ImportListItem,
     ImportResultRead,
-    MfcentralManualRequest,
     OverdueAccount,
     RemindersResponse,
 )
 from app.services.importers import ImportSummary, ParseError
 from app.services.importers.cas import parse_cas_pdf
 from app.services.importers.commit import commit_statement
-from app.services.importers.mfcentral import SOURCE as MFCENTRAL_SOURCE
-from app.services.importers.mfcentral import build_manual_statement, parse_mfcentral_pdf
+from app.services.importers.mfcentral import parse_mfcentral_xlsx
 from app.services.importers.vested import parse_vested_trades
 from app.services.importers.zerodha import parse_zerodha_tradebook
 from app.services.importers.zerodha_dividends import parse_zerodha_dividends
@@ -167,37 +165,6 @@ async def import_cas(
     )
 
 
-def _revert_prior_mfcentral_imports(session, user_id: int) -> int:
-    """Mark every active MF Central snapshot import as reverted and delete its
-    transactions. Returns the number of imports reverted.
-
-    MF Central Summary uploads are *snapshots*: each new upload represents
-    the user's current holdings as of that date, so old synthetic BUYs would
-    otherwise stack and corrupt cost basis. We replace rather than append.
-    """
-    prior = session.exec(
-        select(Import).where(
-            Import.user_id == user_id,
-            Import.source == MFCENTRAL_SOURCE,
-            Import.reverted_at.is_(None),  # type: ignore[union-attr]
-        )
-    ).all()
-    if not prior:
-        return 0
-    prior_ids = [p.id for p in prior]
-    txs = session.exec(
-        select(Transaction).where(Transaction.import_id.in_(prior_ids))  # type: ignore[attr-defined]
-    ).all()
-    for tx in txs:
-        session.delete(tx)
-    now = datetime.now(timezone.utc)
-    for p in prior:
-        p.reverted_at = now
-        session.add(p)
-    session.flush()
-    return len(prior)
-
-
 @router.post(
     "/mfcentral",
     response_model=ImportResultRead,
@@ -206,159 +173,27 @@ def _revert_prior_mfcentral_imports(session, user_id: int) -> int:
 async def import_mfcentral(
     session: SessionDep,
     user: CurrentUser,
-    password: str | None = Form(
-        None, description="PDF password if the MF Central export is encrypted"
-    ),
     file: UploadFile = File(
-        ..., description="MF Central Consolidated Account Summary PDF (SoA Holdings)"
+        ..., description="MF Central detailed CAS report (cas_detailed_report_*.xlsx)"
     ),
 ) -> ImportResultRead:
-    """Import an MF Central CAS Summary PDF (SoA Holdings only).
+    """Import MF Central's detailed CAS report (Excel).
 
-    Each (folio, scheme) row in the SoA section becomes one synthetic ``BUY``
-    at the row's average cost, creating one ``mutual_fund`` Account per folio.
-    Demat Holdings are intentionally skipped — those should flow in via the
-    depository CAS or broker tradebook importer instead.
-
-    This is a *snapshot* importer: each upload **replaces** prior MF Central
-    snapshot imports for this user (their transactions are deleted and the
-    older imports are marked reverted). Re-uploading the exact same PDF is
-    still a no-op via the file-hash idempotency check.
+    Covers every fund on the PAN with full transaction history. Rows go into
+    the user's single "Mutual Funds" account. Re-uploading the same file is a
+    no-op; a newer report only adds rows not seen before, and rows already
+    imported from another statement (e.g. the Coin tradebook) are skipped.
     """
     data = await _read_upload(file)
-    file_hash = sha256_hex(data)
-    # Idempotency short-circuit: same PDF bytes \u2192 reuse the prior import row
-    # untouched (do NOT revert prior snapshots in this case). A *reverted*
-    # prior row is treated as absent so the user can re-upload after a
-    # revert; we delete the tombstone first to free the unique file_hash.
-    existing = session.exec(
-        select(Import).where(Import.user_id == user.id, Import.file_hash == file_hash)
-    ).first()
-    if existing is not None and existing.reverted_at is None:
-        summary = (
-            ImportSummary.model_validate(existing.parsed_result)
-            if isinstance(existing.parsed_result, dict)
-            else ImportSummary(
-                rows_processed=0,
-                assets_created=0,
-                transactions_created=0,
-                transactions_skipped=0,
-            )
-        )
-        return ImportResultRead(
-            id=existing.id,  # type: ignore[arg-type]
-            source=existing.source,
-            file_hash=existing.file_hash,
-            created_at=existing.created_at,
-            reverted_at=existing.reverted_at,
-            summary=summary,
-            duplicate=True,
-        )
-    if existing is not None and existing.reverted_at is not None:
-        session.delete(existing)
-        session.flush()
     try:
-        stmt = parse_mfcentral_pdf(data, password=password)
+        stmt = parse_mfcentral_xlsx(data)
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    reverted = _revert_prior_mfcentral_imports(session, user.id)
-    if reverted:
-        stmt.warnings.append(
-            f"Replaced {reverted} prior MF Central snapshot import(s)."
-        )
     return commit_statement(
         session,
         account_id=None,
         user_id=user.id,
-        file_hash=file_hash,
-        raw_path=None,
-        statement=stmt,
-    )
-
-
-@router.post(
-    "/mfcentral/manual",
-    response_model=ImportResultRead,
-    status_code=status.HTTP_201_CREATED,
-)
-def import_mfcentral_manual(
-    payload: MfcentralManualRequest,
-    session: SessionDep,
-    user: CurrentUser,
-) -> ImportResultRead:
-    """Manually add MF Central holdings when the PDF parser fails.
-
-    Identical downstream semantics to the PDF importer (same source tag,
-    same snapshot-replace behaviour, same external_ref scheme), so a
-    successful PDF import later will cleanly replace these manual rows.
-
-    The ``file_hash`` is a deterministic SHA-256 of the request payload so
-    re-submitting the exact same set of rows is idempotent.
-    """
-    rows = [
-        {
-            "folio": e.folio.strip(),
-            "scheme": e.scheme.strip(),
-            "invested": str(e.invested),
-            "units": str(e.units),
-            "nav": str(e.nav),
-            "navdate": e.nav_date.strftime("%d-%b-%Y"),
-            # Optional manual overrides; empty string means "let the AMFI
-            # name-matcher decide" (handled inside the importer).
-            "isin": (e.isin or "").strip(),
-            "scheme_code": (e.scheme_code or "").strip(),
-        }
-        for e in payload.entries
-    ]
-    canonical = "|".join(
-        f"{r['folio']}:{r['scheme'].lower()}:{r['invested']}:{r['units']}:{r['navdate']}"
-        for r in rows
-    )
-    as_of_str = payload.as_of.isoformat() if payload.as_of else ""
-    file_hash = sha256_hex(f"mfcentral-manual:{as_of_str}:{canonical}".encode())
-
-    existing = session.exec(
-        select(Import).where(Import.user_id == user.id, Import.file_hash == file_hash)
-    ).first()
-    if existing is not None and existing.reverted_at is None:
-        summary = (
-            ImportSummary.model_validate(existing.parsed_result)
-            if isinstance(existing.parsed_result, dict)
-            else ImportSummary(
-                rows_processed=0,
-                assets_created=0,
-                transactions_created=0,
-                transactions_skipped=0,
-            )
-        )
-        return ImportResultRead(
-            id=existing.id,  # type: ignore[arg-type]
-            source=existing.source,
-            file_hash=existing.file_hash,
-            created_at=existing.created_at,
-            reverted_at=existing.reverted_at,
-            summary=summary,
-            duplicate=True,
-        )
-    if existing is not None and existing.reverted_at is not None:
-        # Reverted tombstone — drop it so the new import can reuse the hash.
-        session.delete(existing)
-        session.flush()
-
-    try:
-        stmt = build_manual_statement(rows, payload.as_of)
-    except ParseError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    reverted = _revert_prior_mfcentral_imports(session, user.id)
-    if reverted:
-        stmt.warnings.append(
-            f"Replaced {reverted} prior MF Central snapshot import(s)."
-        )
-    return commit_statement(
-        session,
-        account_id=None,
-        user_id=user.id,
-        file_hash=file_hash,
+        file_hash=sha256_hex(data),
         raw_path=None,
         statement=stmt,
     )

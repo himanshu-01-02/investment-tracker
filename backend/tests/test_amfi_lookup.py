@@ -7,6 +7,8 @@ need real matching install their own monkeypatch.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
 from app.services.importers import amfi_lookup
@@ -100,13 +102,66 @@ def test_find_scheme_disambiguates_via_direct_keyword() -> None:
     assert match.scheme.code == "118565"
 
 
-def test_find_scheme_returns_candidates_when_ambiguous() -> None:
-    # PDF row lacks Direct/Regular distinction \u2192 two ICICI variants tie.
+def test_find_scheme_defaults_to_regular_plan_when_direct_not_named() -> None:
+    # RTA statements always say "Direct" for direct plans, so a name without
+    # Direct/Regular is the Regular plan rather than an ambiguous match.
     match = find_scheme("ICICI Prudential Business Cycle Fund Growth")
-    assert not match.matched
+    assert match.scheme is not None
+    assert match.scheme.code == "120587"
+
+
+def test_find_scheme_returns_candidates_when_truly_ambiguous() -> None:
+    pool = [
+        AmfiScheme(code="1", isin="X1", name="Acme Fund", tokens=_tokenise("Acme Fund")),
+        AmfiScheme(code="2", isin="X2", name="Acme Fund", tokens=_tokenise("Acme Fund")),
+    ]
+    match = find_scheme("Acme Fund", schemes=pool)
     assert match.scheme is None
-    cand_codes = {c.code for c in match.candidates}
-    assert cand_codes == {"120586", "120587"}
+    assert {c.code for c in match.candidates} == {"1", "2"}
+
+
+def test_find_scheme_rejects_candidates_with_extra_name_words() -> None:
+    # "Midcap" must not resolve to "Large and Midcap" just because it is a
+    # superset; only plan/option words may be added.
+    pool = [
+        AmfiScheme(
+            code="9",
+            isin="INF247L01965",
+            name="Motilal Oswal Large and Midcap Fund - Regular Plan - Growth",
+            tokens=_tokenise("Motilal Oswal Large and Midcap Fund - Regular Plan - Growth"),
+        )
+    ]
+    assert find_scheme("Motilal Oswal Midcap Fund - Regular Plan Growth", schemes=pool).scheme is None
+
+
+def test_find_scheme_normalises_formerly_and_cap_spelling() -> None:
+    pool = [
+        AmfiScheme(
+            code="7",
+            isin="INF200K01T51",
+            name="SBI Small Cap Fund - Direct Plan - Growth",
+            tokens=_tokenise("SBI Small Cap Fund - Direct Plan - Growth"),
+        )
+    ]
+    match = find_scheme(
+        "SBI Smallcap Fund Direct Growth (formerly SBI Small & Midcap Fund)", schemes=pool
+    )
+    assert match.scheme is not None and match.scheme.code == "7"
+
+
+def test_find_scheme_uses_nav_hint_for_unlabelled_variants() -> None:
+    # AMFI leaves plan/option blank for some schemes: four identical names.
+    pool = [
+        AmfiScheme(code=c, isin=f"I{c}", name="Motilal Oswal Midcap Fund",
+                   tokens=_tokenise("Motilal Oswal Midcap Fund"), nav=Decimal(nav))
+        for c, nav in (("39", "104.94"), ("40", "47.42"), ("42", "121.55"), ("44", "49.58"))
+    ]
+    name = "Motilal Oswal Midcap Fund - Regular Plan Growth"
+    assert find_scheme(name, schemes=pool).scheme is None  # no hint \u2192 can't tell
+    match = find_scheme(name, schemes=pool, nav_hint=Decimal("103.10"))
+    assert match.scheme is not None and match.scheme.code == "39"
+    # 47.42 vs 49.58 are within 3% of 48.5 both \u2192 still ambiguous, not a guess.
+    assert find_scheme(name, schemes=pool, nav_hint=Decimal("48.5")).scheme is None
 
 
 def test_find_scheme_returns_no_match_for_unknown_scheme() -> None:
@@ -141,6 +196,22 @@ def test_parse_navall_skips_headers_and_blank_lines() -> None:
     assert len(schemes) == 1
     assert schemes[0].code == "120586"
     assert schemes[0].isin == "INF109K01YS5"
+
+
+def test_parse_navall_folds_plan_and_option_columns_into_name() -> None:
+    raw = (
+        "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;"
+        "Plan;Option;Net Asset Value;Date\n"
+        "118989;INF179K01XQ0;-;HDFC Mid Cap Fund;Direct Plan;Growth Option;233.24;23-Dec-2026\n"
+        "105758;INF179K01CR2;-;HDFC Mid Cap Fund;Regular Plan;Growth Option;209.98;23-Dec-2026\n"
+    )
+    schemes = _parse_navall(raw)
+    assert [s.name for s in schemes] == [
+        "HDFC Mid Cap Fund - Direct Plan - Growth Option",
+        "HDFC Mid Cap Fund - Regular Plan - Growth Option",
+    ]
+    match = find_scheme("HDFC Mid Cap Fund - Direct Plan - Growth Option", schemes=schemes)
+    assert match.scheme is not None and match.scheme.isin == "INF179K01XQ0"
 
 
 def test_find_scheme_with_explicit_pool_skips_index_load() -> None:

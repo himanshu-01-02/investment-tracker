@@ -12,50 +12,61 @@ import {
   type Account,
   type ImportListItem,
   type ImportResult,
-  type MfcentralManualEntry,
   type RemindersResponse,
 } from "@/lib/api";
 
 type ImporterKind = "zerodha" | "zerodha_dividends" | "vested" | "cas" | "mfcentral";
 
-const PDF_KINDS = new Set<ImporterKind>(["cas", "mfcentral"]);
+const PDF_KINDS = new Set<ImporterKind>(["cas"]);
+// Imports that always go to the shared "Mutual Funds" account (no picker).
+const NO_ACCOUNT_KINDS = new Set<ImporterKind>(["cas", "mfcentral"]);
 
 function isPdfKind(k: ImporterKind): boolean {
   return PDF_KINDS.has(k);
 }
 
-const KIND_ACCEPT: Partial<Record<ImporterKind, string>> = {
-  zerodha_dividends:
-    ".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+function needsAccount(k: ImporterKind): boolean {
+  return !NO_ACCOUNT_KINDS.has(k);
+}
+
+const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+const KIND_ACCEPT: Record<ImporterKind, string> = {
+  mfcentral: `.xlsx,${XLSX_MIME}`,
+  zerodha: ".csv,text/csv",
+  zerodha_dividends: `.xlsx,.csv,text/csv,${XLSX_MIME}`,
+  vested: ".csv,text/csv",
+  cas: ".pdf,application/pdf",
 };
 
+// Key order = dropdown order.
 const KIND_LABELS: Record<ImporterKind, string> = {
-  zerodha: "Zerodha tradebook (CSV)",
+  mfcentral: "MF Central detailed CAS report (Excel) — all mutual funds",
+  zerodha: "Zerodha / Coin tradebook (CSV)",
   zerodha_dividends: "Zerodha dividends (Tax P&L XLSX or CSV)",
   vested: "Vested trades & dividends (CSV)",
-  cas: "CAMS / KFin Detailed CAS (PDF, full history)",
-  mfcentral: "MF Central CAS Summary (PDF, SoA snapshot)",
+  cas: "CAMS / KFin Detailed CAS (PDF)",
 };
 
 const KIND_BROKER_TYPES: Record<ImporterKind, Account["broker_type"][]> = {
+  mfcentral: [],
   zerodha: ["zerodha_demat", "zerodha_coin"],
   zerodha_dividends: ["zerodha_demat"],
   vested: ["vested"],
   cas: [],
-  mfcentral: [],
 };
 
 const KIND_HELP: Record<ImporterKind, string> = {
+  mfcentral:
+    "MF Central → Reports → Consolidated Account Statement → Detailed → Excel (cas_detailed_report_….xlsx). Covers every fund on your PAN, including Coin purchases. Everything goes into your single “Mutual Funds” account; rows already imported from a Coin tradebook are recognised and skipped. Upload a newer report any time — only new rows are added.",
   zerodha:
-    "Export from Kite Console → Reports → Tradebook → CSV. Idempotent: safe to re-upload.",
+    "Kite Console → Reports → Tradebook → CSV (Equity or Mutual Funds). Stocks go to the account you pick; mutual-fund rows go to your “Mutual Funds” account. Overlapping exports are safe.",
   zerodha_dividends:
-    "Kite Console → Reports → Tax P&L → pick the financial year → Download (XLSX). The Equity Dividends sheet is imported; amounts are before TDS. Upload one file per year; safe to re-upload.",
+    "Kite Console → Reports → Tax P&L → pick the financial year → Download (XLSX), or the dividends CSV. Amounts are before TDS. Upload one file per year; safe to re-upload.",
   vested:
     "Export trades CSV from the Vested web app. Buy/Sell rows and Dividend rows are imported; dividend-tax rows are skipped. Idempotent on Trade ID.",
   cas:
-    "CAMS / KFintech Detailed CAS PDF (password usually your PAN). Contains full transaction history; safe to re-upload — dedupes per row.",
-  mfcentral:
-    "MF Central Consolidated Account Summary PDF (SoA Holdings only). Snapshot import: each upload REPLACES prior MF Central imports so cost basis stays accurate.",
+    "CAMS / KFintech Detailed CAS PDF (password usually your PAN). Goes into your “Mutual Funds” account with the same duplicate checks.",
 };
 
 function fmtDate(iso: string): string {
@@ -102,7 +113,7 @@ export default function ImportsPage() {
   }, []);
 
   const eligibleAccounts = useMemo(() => {
-    if (isPdfKind(kind)) return [] as Account[];
+    if (!needsAccount(kind)) return [] as Account[];
     return accounts.filter((a) => KIND_BROKER_TYPES[kind].includes(a.broker_type));
   }, [accounts, kind]);
 
@@ -119,19 +130,13 @@ export default function ImportsPage() {
     e.preventDefault();
     setError(null);
     setLastResult(null);
-    if (!isPdfKind(kind) && accountId === "") {
+    if (needsAccount(kind) && accountId === "") {
       setError("Pick an account first.");
       return;
     }
     const file = fileRef.current?.files?.[0];
     if (!file) {
-      setError(
-        isPdfKind(kind)
-          ? "Choose a PDF to upload."
-          : kind === "zerodha_dividends"
-            ? "Choose an XLSX or CSV file to upload."
-            : "Choose a CSV file to upload.",
-      );
+      setError("Choose a file to upload.");
       return;
     }
     setSubmitting(true);
@@ -144,7 +149,7 @@ export default function ImportsPage() {
       } else if (kind === "vested") {
         result = await api.importVested(accountId as number, file);
       } else if (kind === "mfcentral") {
-        result = await api.importMfcentral(password, file);
+        result = await api.importMfcentral(file);
       } else {
         // CAS PDF: requires password form field, no account selection
         result = await api.importCas(password, file);
@@ -221,7 +226,7 @@ export default function ImportsPage() {
                 ))}
               </Select>
             </div>
-            {!isPdfKind(kind) ? (
+            {needsAccount(kind) ? (
               <div className="space-y-1">
                 <label className="text-sm font-medium">Account</label>
                 <Select
@@ -242,7 +247,7 @@ export default function ImportsPage() {
                   ))}
                 </Select>
               </div>
-            ) : (
+            ) : isPdfKind(kind) ? (
               <div className="space-y-1">
                 <label className="text-sm font-medium">PDF password (optional)</label>
                 <input
@@ -250,8 +255,13 @@ export default function ImportsPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="block w-full rounded-md border bg-transparent px-3 py-2 text-sm"
-                  placeholder={kind === "cas" ? "PAN (if applicable)" : "Password (if encrypted)"}
+                  placeholder="PAN (if applicable)"
                 />
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <label className="text-sm font-medium">Account</label>
+                <p className="py-2 text-sm text-muted-foreground">Mutual Funds (created automatically)</p>
               </div>
             )}
             <div className="space-y-1">
@@ -259,9 +269,7 @@ export default function ImportsPage() {
               <input
                 ref={fileRef}
                 type="file"
-                accept={
-                  isPdfKind(kind) ? ".pdf,application/pdf" : (KIND_ACCEPT[kind] ?? ".csv,text/csv")
-                }
+                accept={KIND_ACCEPT[kind]}
                 className="block w-full text-sm file:mr-3 file:rounded-md file:border-0 file:bg-primary file:px-3 file:py-2 file:text-sm file:text-primary-foreground hover:file:bg-primary/90"
               />
             </div>
@@ -293,19 +301,12 @@ export default function ImportsPage() {
             )}
           </CardContent>
           <div className="px-6 pb-6">
-            <Button type="submit" disabled={submitting || (!isPdfKind(kind) && eligibleAccounts.length === 0)}>
+            <Button type="submit" disabled={submitting || (needsAccount(kind) && eligibleAccounts.length === 0)}>
               {submitting ? "Importing…" : "Import"}
             </Button>
           </div>
         </form>
       </Card>
-
-      <MfcentralManualCard
-        onImported={() => {
-          loadImports();
-          loadReminders();
-        }}
-      />
 
       <Card>
         <CardHeader>
@@ -363,260 +364,5 @@ export default function ImportsPage() {
         </CardContent>
       </Card>
     </>
-  );
-}
-
-// --- MF Central manual entry ---------------------------------------------
-//
-// Fallback for users whose MF Central Summary PDF can't be parsed (rendered
-// from PNG, scanned, or with a layout we don't yet recognise). Mirrors the
-// columns of the SoA Holdings table verbatim so users can transcribe values
-// straight from the on-screen statement. Server-side it's identical to a PDF
-// import: same source tag, same snapshot-replace semantics.
-
-type ManualRow = MfcentralManualEntry & { _key: number };
-
-function emptyRow(seed: number): ManualRow {
-  return {
-    _key: seed,
-    folio: "",
-    scheme: "",
-    invested: "",
-    units: "",
-    nav: "",
-    nav_date: "",
-    isin: "",
-    scheme_code: "",
-  };
-}
-
-function MfcentralManualCard({ onImported }: { onImported: () => void }) {
-  const today = new Date().toISOString().slice(0, 10);
-  const [open, setOpen] = useState(false);
-  const [asOf, setAsOf] = useState<string>(today);
-  const [rows, setRows] = useState<ManualRow[]>([emptyRow(0)]);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<ImportResult | null>(null);
-  const seedRef = useRef(1);
-
-  function update(idx: number, patch: Partial<MfcentralManualEntry>) {
-    setRows((rs) => rs.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
-  }
-  function addRow() {
-    setRows((rs) => [...rs, emptyRow(seedRef.current++)]);
-  }
-  function removeRow(idx: number) {
-    setRows((rs) => (rs.length === 1 ? rs : rs.filter((_, i) => i !== idx)));
-  }
-
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setResult(null);
-    const cleaned = rows
-      .map((r) => ({
-        folio: r.folio.trim(),
-        scheme: r.scheme.trim(),
-        invested: r.invested.replace(/,/g, "").trim(),
-        units: r.units.replace(/,/g, "").trim(),
-        nav: r.nav.replace(/,/g, "").trim(),
-        nav_date: r.nav_date,
-        isin: (r.isin ?? "").trim().toUpperCase() || null,
-        scheme_code: (r.scheme_code ?? "").trim() || null,
-      }))
-      .filter((r) => r.folio || r.scheme || r.invested || r.units);
-    if (cleaned.length === 0) {
-      setError("Add at least one row.");
-      return;
-    }
-    for (const [i, r] of cleaned.entries()) {
-      if (!r.folio || !r.scheme || !r.invested || !r.units || !r.nav || !r.nav_date) {
-        setError(`Row ${i + 1}: all fields are required.`);
-        return;
-      }
-    }
-    setSubmitting(true);
-    try {
-      const resp = await api.importMfcentralManual({
-        as_of: asOf || undefined,
-        entries: cleaned,
-      });
-      setResult(resp);
-      if (!resp.duplicate) {
-        // Reset to a fresh empty row on success.
-        setRows([emptyRow(seedRef.current++)]);
-      }
-      onImported();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Manual import failed");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Add MF holdings manually</CardTitle>
-        <CardDescription>
-          Use this when the MF Central PDF parser can&apos;t read your statement.
-          Enter values exactly as they appear in the SoA Holdings table.
-          Submitting <span className="font-medium">replaces</span> any prior MF
-          Central snapshot import.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {!open ? (
-          <Button variant="outline" onClick={() => setOpen(true)}>
-            Open manual entry form
-          </Button>
-        ) : (
-          <form onSubmit={onSubmit} className="space-y-3">
-            <div className="grid gap-3 md:grid-cols-3">
-              <div className="space-y-1">
-                <label className="text-sm font-medium">As-on date</label>
-                <input
-                  type="date"
-                  value={asOf}
-                  onChange={(e) => setAsOf(e.target.value)}
-                  className="block w-full rounded-md border bg-transparent px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b text-left text-xs uppercase text-muted-foreground">
-                    <th className="px-2 py-1">Folio</th>
-                    <th className="px-2 py-1">Scheme</th>
-                    <th className="px-2 py-1 text-right">Invested (₹)</th>
-                    <th className="px-2 py-1 text-right">Units</th>
-                    <th className="px-2 py-1 text-right">NAV</th>
-                    <th className="px-2 py-1">NAV date</th>
-                    <th className="px-2 py-1" title="Optional. Paste from AMFI if the auto-match misses.">ISIN</th>
-                    <th className="px-2 py-1" title="Optional. AMFI scheme code.">Code</th>
-                    <th className="px-2 py-1"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row, i) => (
-                    <tr key={row._key} className="border-b align-top">
-                      <td className="px-1 py-1">
-                        <input
-                          value={row.folio}
-                          onChange={(e) => update(i, { folio: e.target.value })}
-                          className="w-32 rounded-md border bg-transparent px-2 py-1 text-sm"
-                          placeholder="29407409"
-                        />
-                      </td>
-                      <td className="px-1 py-1">
-                        <input
-                          value={row.scheme}
-                          onChange={(e) => update(i, { scheme: e.target.value })}
-                          className="w-full min-w-[18rem] rounded-md border bg-transparent px-2 py-1 text-sm"
-                          placeholder="ICICI Prudential ... Growth"
-                        />
-                      </td>
-                      <td className="px-1 py-1 text-right">
-                        <input
-                          inputMode="decimal"
-                          value={row.invested}
-                          onChange={(e) => update(i, { invested: e.target.value })}
-                          className="w-28 rounded-md border bg-transparent px-2 py-1 text-right text-sm"
-                          placeholder="50000.00"
-                        />
-                      </td>
-                      <td className="px-1 py-1 text-right">
-                        <input
-                          inputMode="decimal"
-                          value={row.units}
-                          onChange={(e) => update(i, { units: e.target.value })}
-                          className="w-28 rounded-md border bg-transparent px-2 py-1 text-right text-sm"
-                          placeholder="3044.915"
-                        />
-                      </td>
-                      <td className="px-1 py-1 text-right">
-                        <input
-                          inputMode="decimal"
-                          value={row.nav}
-                          onChange={(e) => update(i, { nav: e.target.value })}
-                          className="w-24 rounded-md border bg-transparent px-2 py-1 text-right text-sm"
-                          placeholder="24.22"
-                        />
-                      </td>
-                      <td className="px-1 py-1">
-                        <input
-                          type="date"
-                          value={row.nav_date}
-                          onChange={(e) => update(i, { nav_date: e.target.value })}
-                          className="rounded-md border bg-transparent px-2 py-1 text-sm"
-                        />
-                      </td>
-                      <td className="px-1 py-1">
-                        <input
-                          value={row.isin ?? ""}
-                          onChange={(e) => update(i, { isin: e.target.value })}
-                          className="w-28 rounded-md border bg-transparent px-2 py-1 text-sm uppercase"
-                          placeholder="INF…"
-                          maxLength={20}
-                        />
-                      </td>
-                      <td className="px-1 py-1">
-                        <input
-                          inputMode="numeric"
-                          value={row.scheme_code ?? ""}
-                          onChange={(e) => update(i, { scheme_code: e.target.value })}
-                          className="w-20 rounded-md border bg-transparent px-2 py-1 text-sm"
-                          placeholder="123456"
-                          maxLength={16}
-                        />
-                      </td>
-                      <td className="px-1 py-1 text-center">
-                        <button
-                          type="button"
-                          onClick={() => removeRow(i)}
-                          disabled={rows.length === 1}
-                          className="text-xs text-muted-foreground hover:text-destructive disabled:opacity-30"
-                          aria-label={`Remove row ${i + 1}`}
-                        >
-                          ✕
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" onClick={addRow}>
-                + Add row
-              </Button>
-              <Button type="submit" disabled={submitting}>
-                {submitting ? "Saving…" : "Save holdings"}
-              </Button>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-                Cancel
-              </Button>
-            </div>
-            {error && <p className="text-sm text-destructive">{error}</p>}
-            {result && (
-              <p className="text-sm">
-                {result.duplicate ? (
-                  <span className="text-muted-foreground">
-                    Identical entries already saved on {new Date(result.created_at).toLocaleString()}.
-                  </span>
-                ) : (
-                  <span>
-                    Saved <span className="font-medium">{result.summary.transactions_created}</span>{" "}
-                    holdings, {result.summary.assets_created} new assets.
-                  </span>
-                )}
-              </p>
-            )}
-          </form>
-        )}
-      </CardContent>
-    </Card>
   );
 }

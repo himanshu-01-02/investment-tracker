@@ -18,13 +18,16 @@ from decimal import Decimal, InvalidOperation
 
 from app.models.enums import AssetClass, Currency, TransactionType
 from app.services.importers import (
+    MF_ACCOUNT_KEY,
     ParseError,
     ParsedAsset,
     ParsedStatement,
     ParsedTransaction,
+    mutual_funds_account,
 )
 
 REQUIRED_COLS = {"symbol", "trade_date", "trade_type", "quantity", "price"}
+_MF_CLASSES = {AssetClass.MF_EQUITY, AssetClass.MF_DEBT, AssetClass.MF_HYBRID}
 
 
 def _norm(s: str) -> str:
@@ -135,6 +138,14 @@ def parse_zerodha_tradebook(content: bytes) -> ParsedStatement:
                 currency=Currency.INR,
             )
 
+        # Coin MF rows go to the shared "Mutual Funds" account (where the
+        # MF Central / CAS imports put the same funds); stocks stay in the
+        # account the user picked.
+        account_key = None
+        if stmt.assets[asset_key].asset_class in _MF_CLASSES:
+            account_key = MF_ACCOUNT_KEY
+            stmt.accounts.setdefault(MF_ACCOUNT_KEY, mutual_funds_account())
+
         stmt.transactions.append(
             ParsedTransaction(
                 asset_key=asset_key,
@@ -144,6 +155,7 @@ def parse_zerodha_tradebook(content: bytes) -> ParsedStatement:
                 price_native=price,
                 native_currency=Currency.INR,
                 external_ref=external_ref,
+                account_key=account_key,
             )
         )
 

@@ -30,6 +30,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Iterable
 
 import httpx
@@ -59,6 +60,16 @@ _NOISE_TOKENS = frozenset(
 )
 # Splits any non-alnum run into a separator (preserves alnum tokens).
 _TOKEN_RE = re.compile(r"[^A-Za-z0-9]+")
+# "(formerly XYZ Fund)" / "(Erstwhile ...)" — old names, never disambiguating.
+_PAREN_RE = re.compile(r"\([^)]*\)")
+# "Mid Cap" / "Mid-Cap" / "Midcap" → one token, so spelling variants match.
+_CAP_RE = re.compile(r"\b(mid|small|large|multi|flexi|micro|mega)[\s-]*cap\b")
+_SYNONYMS = {"cumulative": "growth", "dividend": "idcw"}
+# Variant words a candidate may carry beyond the input name. Any *other*
+# extra token (e.g. "large", "and") means a different scheme, so no match.
+_PLAN_OPTION_TOKENS = frozenset(
+    {"direct", "regular", "growth", "idcw", "payout", "reinvestment", "reinvest", "bonus"}
+)
 
 
 @dataclass(frozen=True)
@@ -67,6 +78,7 @@ class AmfiScheme:
     isin: str | None
     name: str  # original scheme name as published by AMFI
     tokens: frozenset[str]  # normalised token set, lower-case
+    nav: Decimal | None = None  # latest published NAV (tie-breaker, see find_scheme)
 
 
 @dataclass(frozen=True)
@@ -95,7 +107,8 @@ _LOCK = threading.Lock()
 
 
 def _tokenise(name: str) -> frozenset[str]:
-    parts = _TOKEN_RE.split(name.lower())
+    text = _CAP_RE.sub(r"\1cap", _PAREN_RE.sub(" ", name.lower()))
+    parts = (_SYNONYMS.get(p, p) for p in _TOKEN_RE.split(text))
     return frozenset(p for p in parts if p and p not in _NOISE_TOKENS)
 
 
@@ -121,9 +134,22 @@ def _parse_navall(text: str) -> list[AmfiScheme]:
         name = parts[3].strip()
         if not name:
             continue
-        isin = isin_growth or isin_reinv or None
+        # Newer NAVAll files carry plan / option in their own columns
+        # (code;isin;isin;name;plan;option;nav;date). Fold them into the name
+        # so "Direct" / "Growth" tokens stay matchable.
+        if len(parts) >= 8:
+            extra = [p.strip() for p in parts[4:6] if p.strip() and p.strip() != "-"]
+            if extra:
+                name = " - ".join([name, *extra])
+        # AMFI writes "-" for a missing ISIN.
+        isin = next((i for i in (isin_growth, isin_reinv) if i not in ("", "-")), None)
+        nav_col = 6 if len(parts) >= 8 else 4
+        try:
+            nav = Decimal(parts[nav_col].strip()) if len(parts) > nav_col else None
+        except InvalidOperation:
+            nav = None
         schemes.append(
-            AmfiScheme(code=code, isin=isin, name=name, tokens=_tokenise(name))
+            AmfiScheme(code=code, isin=isin, name=name, tokens=_tokenise(name), nav=nav)
         )
     return schemes
 
@@ -176,12 +202,46 @@ def reset_cache() -> None:
 # --- Matching ------------------------------------------------------------
 
 
-def find_scheme(name: str, *, schemes: Iterable[AmfiScheme] | None = None) -> SchemeMatch:
+NAV_TOLERANCE = Decimal("0.03")  # 3%: covers a few days of NAV drift
+
+
+def _match_by_nav(
+    needle: frozenset[str], pool: list[AmfiScheme], nav_hint: Decimal
+) -> AmfiScheme | None:
+    """Pick the one scheme with the same base name whose NAV is near ``nav_hint``.
+
+    ~40% of NAVAll rows leave plan / option blank, so e.g. all four
+    "Motilal Oswal Midcap Fund" variants share one name. Their NAVs differ a
+    lot, so a NAV from the statement (current value ÷ units) singles one out.
+    """
+    core = needle - _PLAN_OPTION_TOKENS
+    near = [
+        s
+        for s in pool
+        if s.nav
+        and s.tokens - _PLAN_OPTION_TOKENS == core
+        and abs(s.nav - nav_hint) <= s.nav * NAV_TOLERANCE
+    ]
+    return near[0] if len(near) == 1 else None
+
+
+def find_scheme(
+    name: str,
+    *,
+    schemes: Iterable[AmfiScheme] | None = None,
+    nav_hint: Decimal | None = None,
+) -> SchemeMatch:
     """Return the best AMFI match for ``name``.
 
     Strategy: subset filter (every input token must appear in the scheme's
-    tokens), then prefer the candidate with the *smallest* token superset
-    (most-specific match). Ties produce an ambiguous result.
+    tokens, and the scheme may only add plan/option words), then prefer the
+    candidate with the *smallest* token superset (most-specific match).
+
+    Remaining ties are broken the way RTA statements name schemes: a name
+    without "Direct" is the Regular plan, and one without "IDCW" / "Dividend"
+    is the Growth option. If that still doesn't give one scheme and the caller
+    knows a recent NAV (``nav_hint``), the scheme whose latest NAV is within
+    3% wins. Anything still tied is returned as ambiguous.
     """
     needle = _tokenise(name)
     if not needle:
@@ -192,17 +252,31 @@ def find_scheme(name: str, *, schemes: Iterable[AmfiScheme] | None = None) -> Sc
         return SchemeMatch(scheme=None)
 
     # All schemes whose tokens are a SUPERSET of the needle's tokens.
-    matches = [s for s in pool if needle.issubset(s.tokens)]
+    matches = [
+        s
+        for s in pool
+        if needle.issubset(s.tokens) and (s.tokens - needle) <= _PLAN_OPTION_TOKENS
+    ]
     if not matches:
-        return SchemeMatch(scheme=None)
+        by_nav = _match_by_nav(needle, pool, nav_hint) if nav_hint else None
+        return SchemeMatch(scheme=by_nav)
 
     # Prefer the most-specific match (fewest extra tokens beyond the needle).
     matches.sort(key=lambda s: (len(s.tokens) - len(needle), s.name))
     best_extra = len(matches[0].tokens) - len(needle)
     finalists = [s for s in matches if (len(s.tokens) - len(needle)) == best_extra]
 
+    for absent, default in ((("direct", "regular"), "regular"), (("growth", "idcw"), "growth")):
+        if len(finalists) > 1 and not needle & set(absent):
+            preferred = [s for s in finalists if default in s.tokens]
+            if preferred:
+                finalists = preferred
+
     if len(finalists) == 1:
         return SchemeMatch(scheme=finalists[0])
+    by_nav = _match_by_nav(needle, pool, nav_hint) if nav_hint else None
+    if by_nav is not None:
+        return SchemeMatch(scheme=by_nav)
     return SchemeMatch(scheme=None, candidates=tuple(finalists[:5]))
 
 

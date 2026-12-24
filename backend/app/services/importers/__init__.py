@@ -42,6 +42,22 @@ class ParsedAccount:
     notes: str | None = None
 
 
+# Every mutual-fund transaction, whatever the statement (MF Central Excel,
+# CAS PDF, Coin tradebook), lands in one per-user "Mutual Funds" account so
+# cross-statement duplicates are easy to spot and holdings aren't split.
+MF_ACCOUNT_KEY = "mutual_funds"
+
+
+def mutual_funds_account() -> ParsedAccount:
+    return ParsedAccount(
+        name="Mutual Funds",
+        broker_type=BrokerType.MUTUAL_FUND,
+        currency=Currency.INR,
+        external_ref=MF_ACCOUNT_KEY,
+        notes="All mutual funds, from every imported statement",
+    )
+
+
 @dataclass
 class ParsedTransaction:
     """Row-level transaction extracted from a statement."""

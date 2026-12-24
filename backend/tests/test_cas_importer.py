@@ -154,10 +154,12 @@ def test_parse_cas_normalises_folios_schemes_and_transactions() -> None:
         stmt = parse_cas_pdf(b"fake-pdf-bytes", password="ABCDE1234F")
 
     assert stmt.source == "cams_cas_pdf"
-    # Two folios → two ParsedAccounts.
-    assert len(stmt.accounts) == 2
-    names = {a.name for a in stmt.accounts.values()}
-    assert names == {"Hdfc - 9999999/00", "Axis - 1111111/22"}
+    # Every folio goes into the single "Mutual Funds" account; the folio is
+    # kept on each transaction's notes.
+    assert [a.name for a in stmt.accounts.values()] == ["Mutual Funds"]
+    assert {t.account_key for t in stmt.transactions} == {"mutual_funds"}
+    assert any("Hdfc folio 9999999/00" in (t.notes or "") for t in stmt.transactions)
+    assert any("Axis folio 1111111/22" in (t.notes or "") for t in stmt.transactions)
 
     # Two unique schemes → two ParsedAssets.
     assert len(stmt.assets) == 2
@@ -258,17 +260,17 @@ def test_cas_endpoint_creates_accounts_assets_and_transactions() -> None:
         assert body["source"] == "cams_cas_pdf"
         assert body["duplicate"] is False
         s = body["summary"]
-        assert s["accounts_created"] == 2
+        assert s["accounts_created"] == 1
         assert s["accounts_matched"] == 0
         assert s["assets_created"] == 2
         assert s["transactions_created"] == 4
         assert s["transactions_skipped"] == 0
         assert s["warnings"]  # at least one (the skipped tax row)
 
-        # The two MF accounts now exist under the user.
+        # One shared MF account now exists under the user.
         accounts = client.get("/api/v1/accounts", headers=h).json()
         names = sorted(a["name"] for a in accounts)
-        assert names == ["Axis - 1111111/22", "Hdfc - 9999999/00"]
+        assert names == ["Mutual Funds"]
         for a in accounts:
             assert a["broker_type"] == "mutual_fund"
 
@@ -366,7 +368,7 @@ def test_cas_endpoint_dedupes_overlapping_periods() -> None:
         assert s2["transactions_skipped"] == 4
         # Accounts already exist → matched, not created.
         assert s2["accounts_created"] == 0
-        assert s2["accounts_matched"] == 2
+        assert s2["accounts_matched"] == 1
 
 
 def test_cas_endpoint_requires_auth() -> None:

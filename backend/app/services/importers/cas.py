@@ -32,13 +32,14 @@ from casparser.exceptions import CASParseError, IncorrectPasswordError
 from casparser.parsers import detect
 from casparser.parsers.detect import _read_text_sample
 
-from app.models.enums import AssetClass, BrokerType, Currency, TransactionType
+from app.models.enums import AssetClass, Currency, TransactionType
 from app.services.importers import (
+    MF_ACCOUNT_KEY,
     ParseError,
-    ParsedAccount,
     ParsedAsset,
     ParsedStatement,
     ParsedTransaction,
+    mutual_funds_account,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -203,19 +204,13 @@ def parse_cas_pdf(content: bytes, password: str | None = None) -> ParsedStatemen
     stmt.warnings.extend(data.parse_warnings or [])
 
     skipped_tax_rows = 0
+    # Every folio lands in the shared "Mutual Funds" account; the folio and
+    # AMC are kept on each transaction's notes.
+    account_key = MF_ACCOUNT_KEY
+    stmt.accounts[account_key] = mutual_funds_account()
 
     for folio in data.folios:
         amc_short = _short_amc(folio.amc)
-        # One Account per (AMC, folio). external_ref is the folio number so
-        # re-imports of overlapping CAS periods reuse the same account.
-        account_key = f"{amc_short}|{folio.folio}"
-        stmt.accounts[account_key] = ParsedAccount(
-            name=f"{amc_short} - {folio.folio}",
-            broker_type=BrokerType.MUTUAL_FUND,
-            currency=Currency.INR,
-            external_ref=f"cas:folio:{folio.folio}",
-        )
-
         for scheme in folio.schemes:
             isin = scheme.isin or None
             asset_key = isin or f"scheme:{folio.amc}:{scheme.scheme}"
@@ -271,7 +266,11 @@ def parse_cas_pdf(content: bytes, password: str | None = None) -> ParsedStatemen
                         amount_native=amount,
                         native_currency=Currency.INR,
                         external_ref=external_ref,
-                        notes=tx.description.strip() or None,
+                        notes=" · ".join(
+                            p
+                            for p in (f"{amc_short} folio {folio.folio}", tx.description.strip())
+                            if p
+                        ),
                     )
                 )
 
